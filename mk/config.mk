@@ -17,6 +17,7 @@ APPS_DIR        := $(PROJECT_ROOT)/applications
 LIB_DIR         := $(PROJECT_ROOT)/lib
 INCLUDE_DIR     := $(PROJECT_ROOT)/include
 THIRD_PARTY_DIR := $(PROJECT_ROOT)/third_party
+PORTS_DIR       := $(PROJECT_ROOT)/ports
 TOOLS_DIR       := $(PROJECT_ROOT)/tools
 ASSETS_DIR      := $(PROJECT_ROOT)/assets
 BUILD           := $(PROJECT_ROOT)/build
@@ -40,7 +41,7 @@ CRT1_O        := $(LIB_BUILD_DIR)/crt1.o
 LIBGCC_A      := $(LIB_BUILD_DIR)/libgcc.a
 
 # Compiler Flags
-APPS_CFLAGS := -m32 -O2 -msse2 -mfpmath=sse \
+APPS_CFLAGS := -m32 -march=i486 -mtune=generic -mno-sse -mno-mmx -O2 \
 	-ffreestanding \
 	-fno-pic -fno-pie \
 	-fno-builtin \
@@ -65,5 +66,5 @@ TCC_CFLAGS := -m32 \
 # Target Disk Configuration
 # No preset disk paths: user must explicitly specify DISK=/path/to/disk.img
 DISK ?= $(or $(IPO_DISK),$(shell printenv DISK 2>/dev/null))
-START_LBA ?= 2048
+START_LBA ?= 4096
 

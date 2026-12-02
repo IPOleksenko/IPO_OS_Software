@@ -910,6 +910,7 @@ static void render(void) {
     }
 
     /* Fast blit to VGA text buffer */
+    vga_hide_cursor();
     memcpy((void *)VGA_MEMORY, back_buffer, vga_screen_bytes);
 
     /* Position hardware cursor */

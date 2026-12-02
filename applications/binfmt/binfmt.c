@@ -186,6 +186,12 @@ static void populate_ecosystem_formats(binfmt_reg_table_t *table) {
                      "/applications/elf_loader",
                      "32-bit ELF Executable (\\x7fELF)");
 
+    /* 1b. 64-bit ELF Executable (\x7fELF\x02) */
+    const uint8_t elf64_magic[5] = { 0x7F, 'E', 'L', 'F', 2 };
+    binfmt_table_add(table, "ELF64", elf64_magic, 5, 0,
+                     "/applications/elf64_loader",
+                     "64-bit ELF64 Executable (\\x7fELF\\x02)");
+
     /* 2. Lua precompiled bytecode (\x1bLua) */
     const uint8_t lua_bytecode_magic[4] = { 0x1B, 'L', 'u', 'a' };
     binfmt_table_add(table, "LuaBytecode", lua_bytecode_magic, 4, 0,

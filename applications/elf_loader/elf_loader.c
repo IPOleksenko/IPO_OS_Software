@@ -18,6 +18,7 @@
 
 extern void call_struct_entry_stack(uint32_t entry_addr, void *ret_buf, int argc, char **argv, char **envp, void *new_stack_top);
 extern uint64_t call_app_entry_stack(uint32_t entry_addr, int argc, char **argv, char **envp, void *new_stack_top);
+extern uint64_t call_app_entry_fpu(uint32_t entry_addr, int argc, char **argv, char **envp, void *new_stack_top, uint32_t fpu_kind, void *fpu_out);
 
 static inline int raw_syscall(uint32_t num, uint32_t argc, uint32_t *argv) {
     int ret;
@@ -193,6 +194,15 @@ static bool is_entry_struct_return(const uint8_t *code, size_t max_len) {
 }
 
 extern void call_struct_entry(uint32_t entry_addr, void *ret_buf, int argc, char **argv, char **envp);
+
+static bool str_eq(const char *a, const char *b) {
+    if (!a || !b) return false;
+    while (*a && *b) {
+        if (*a != *b) return false;
+        a++; b++;
+    }
+    return *a == '\0' && *b == '\0';
+}
 
 uint64_t loader_main(int argc, char **argv, char **envp) {
     if (argc < 2 || !argv || !argv[1]) {
@@ -552,11 +562,11 @@ uint64_t loader_main(int argc, char **argv, char **envp) {
     uint32_t entry_addr = (uint32_t)(uintptr_t)staging + entry_offset;
 
     if (is_struct) {
-        uint8_t *struct_buf = (uint8_t *)heap_alloc(512);
+        uint8_t *struct_buf = (uint8_t *)heap_alloc(8192);
         if (!struct_buf) {
             return 126;
         }
-        mem_set(struct_buf, 0xDD, 512);
+        mem_set(struct_buf, 0xDD, 8192);
 
         if (app_stack_top) {
             call_struct_entry_stack(entry_addr, struct_buf, new_argc, new_argv, pass_env, app_stack_top);
@@ -565,7 +575,7 @@ uint64_t loader_main(int argc, char **argv, char **envp) {
         }
 
         uint32_t written_size = 0;
-        for (int k = 511; k >= 0; k--) {
+        for (int k = 8191; k >= 0; k--) {
             if (struct_buf[k] != 0xDD) {
                 written_size = (uint32_t)k + 1u;
                 break;
@@ -594,6 +604,16 @@ uint64_t loader_main(int argc, char **argv, char **envp) {
             fmt_args[0] = 99u; /* Register embedded return format for process */
             fmt_args[1] = (uint32_t)(uintptr_t)detected_format;
             raw_syscall(SYS_SET_RETURN_VALUE, 2u, fmt_args);
+            if (str_eq(detected_format, "float") || str_eq(detected_format, "f")) {
+                uint32_t fbits = 0u;
+                call_app_entry_fpu(entry_addr, new_argc, new_argv, pass_env, app_stack_top, 1u, &fbits);
+                return (uint64_t)fbits;
+            }
+            if (str_eq(detected_format, "double") || str_eq(detected_format, "d")) {
+                uint64_t dbits = 0ULL;
+                call_app_entry_fpu(entry_addr, new_argc, new_argv, pass_env, app_stack_top, 2u, &dbits);
+                return dbits;
+            }
         }
         return call_app_entry_stack(entry_addr, new_argc, new_argv, pass_env, app_stack_top);
     }

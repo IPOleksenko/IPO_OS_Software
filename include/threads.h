@@ -107,8 +107,9 @@ static inline int ipo_mutex_lock(ipo_mutex_t *mutex) {
 static inline int ipo_mutex_trylock(ipo_mutex_t *mutex) {
     return mutex ? ipo_sync_call(mutex, IPO_SYNC_MUTEX, IPO_SYNC_TRYLOCK, 0u) : -1;
 }
-static inline int ipo_mutex_timedlock(ipo_mutex_t *mutex, uint32_t timeout_ms) {
-    return mutex ? ipo_sync_call(mutex, IPO_SYNC_MUTEX, IPO_SYNC_TIMED_LOCK, timeout_ms) : -1;
+static inline int ipo_mutex_timedlock(ipo_mutex_t *mutex, uint64_t timeout_ns) {
+    return mutex ? ipo_sync_call(mutex, IPO_SYNC_MUTEX, IPO_SYNC_TIMED_LOCK,
+                                 (uint32_t)(uintptr_t)&timeout_ns) : -1;
 }
 static inline int ipo_mutex_unlock(ipo_mutex_t *mutex) {
     return mutex ? ipo_sync_call(mutex, IPO_SYNC_MUTEX, IPO_SYNC_UNLOCK, 0u) : -1;
@@ -130,9 +131,9 @@ static inline int ipo_sem_trywait(ipo_sem_t *semaphore) {
     return semaphore ? ipo_sync_call(semaphore, IPO_SYNC_SEMAPHORE,
                                      IPO_SYNC_TRYLOCK, 0u) : -1;
 }
-static inline int ipo_sem_timedwait(ipo_sem_t *semaphore, uint32_t timeout_ms) {
-    return semaphore ? ipo_sync_call(semaphore, IPO_SYNC_SEMAPHORE,
-                                     IPO_SYNC_TIMED_WAIT, timeout_ms) : -1;
+static inline int ipo_sem_timedwait(ipo_sem_t *semaphore, uint64_t timeout_ns) {
+    return semaphore ? ipo_sync_call(semaphore, IPO_SYNC_SEMAPHORE, IPO_SYNC_TIMED_WAIT,
+                                     (uint32_t)(uintptr_t)&timeout_ns) : -1;
 }
 static inline int ipo_sem_post(ipo_sem_t *semaphore) {
     return semaphore ? ipo_sync_call(semaphore, IPO_SYNC_SEMAPHORE,
@@ -153,9 +154,9 @@ static inline int ipo_cond_wait(ipo_cond_t *condition, ipo_mutex_t *mutex) {
                         (uint32_t)(uintptr_t)mutex)
         : -1;
 }
-static inline int ipo_cond_timedwait(ipo_cond_t *condition, ipo_mutex_t *mutex, uint32_t timeout_ms) {
+static inline int ipo_cond_timedwait(ipo_cond_t *condition, ipo_mutex_t *mutex, uint64_t timeout_ns) {
     if (!condition || !mutex) return -1;
-    ipo_cond_timedwait_req_t req = { (uint32_t)(uintptr_t)mutex, timeout_ms };
+    ipo_cond_timedwait_req_t req = { (uint32_t)(uintptr_t)mutex, 0u, timeout_ns };
     return ipo_sync_call(condition, IPO_SYNC_CONDITION, IPO_SYNC_COND_TIMEDWAIT,
                          (uint32_t)(uintptr_t)&req);
 }

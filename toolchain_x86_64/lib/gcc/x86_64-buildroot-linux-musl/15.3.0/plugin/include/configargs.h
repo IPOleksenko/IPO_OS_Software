@@ -1,0 +1,7 @@
+/* Generated automatically. */
+static const char configuration_arguments[] = "./configure --prefix=/builds/buildroot.org/toolchains-builder/build/x86-64--musl--stable-2026.08-1 --sysconfdir=/builds/buildroot.org/toolchains-builder/build/x86-64--musl--stable-2026.08-1/etc --enable-static --target=x86_64-buildroot-linux-musl --with-sysroot=/builds/buildroot.org/toolchains-builder/build/x86-64--musl--stable-2026.08-1/x86_64-buildroot-linux-musl/sysroot --enable-__cxa_atexit --with-gnu-ld --disable-libssp --disable-multilib --enable-plugins --enable-lto --with-gmp=/builds/buildroot.org/toolchains-builder/build/x86-64--musl--stable-2026.08-1 --with-mpc=/builds/buildroot.org/toolchains-builder/build/x86-64--musl--stable-2026.08-1 --with-mpfr=/builds/buildroot.org/toolchains-builder/build/x86-64--musl--stable-2026.08-1 --with-pkgversion='toolchains.bootlin.com 2026.08-1' --with-bugurl=https://github.com/bootlin/toolchains-builder/issues --without-zstd --disable-decimal-float --disable-libmpx --enable-libquadmath --enable-libquadmath-support --disable-libsanitizer --enable-tls --enable-threads --without-isl --without-cloog --with-arch=x86-64 --enable-languages=c,c++ --with-build-time-tools=/builds/buildroot.org/toolchains-builder/build/x86-64--musl--stable-2026.08-1/x86_64-buildroot-linux-musl/bin --enable-shared --enable-libgomp";
+static const char thread_model[] = "posix";
+
+static const struct {
+  const char *name, *value;
+} configure_default_options[] = { { "cpu", "generic" }, { "arch", "x86-64" } };

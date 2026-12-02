@@ -1,0 +1,2 @@
+add-auto-load-safe-path /builds/buildroot.org/toolchains-builder/build/x86-64--musl--stable-2026.08-1/x86_64-buildroot-linux-musl/sysroot
+set sysroot /builds/buildroot.org/toolchains-builder/build/x86-64--musl--stable-2026.08-1/x86_64-buildroot-linux-musl/sysroot

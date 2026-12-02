@@ -1,0 +1,163 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<title>Shadow DOM &amp; Web Components Test</title>
+<style>
+  body {
+    margin: 0;
+    padding: 24px 32px;
+    font-family: sans-serif;
+    background: #0f172a;
+    color: #f8fafc;
+  }
+  h1 { margin: 0 0 8px; font-size: 24px; color: #38bdf8; }
+  .subtitle { color: #94a3b8; margin-bottom: 20px; font-size: 14px; }
+  /* Light DOM .title must NOT leak into Shadow DOM */
+  .card-title { color: #ef4444; font-size: 12px; }
+  .grid {
+    display: grid;
+    grid-template-columns: repeat(2, 1fr);
+    gap: 16px;
+    margin-bottom: 20px;
+  }
+  .badge {
+    display: inline-block;
+    padding: 4px 10px;
+    border-radius: 999px;
+    background: #0284c7;
+    color: #ffffff;
+    font-size: 12px;
+    font-weight: bold;
+  }
+  #results {
+    background: #1e293b;
+    border: 1px solid #334155;
+    border-radius: 8px;
+    padding: 14px 18px;
+    font-family: monospace;
+    font-size: 13px;
+    line-height: 1.6;
+  }
+  .pass { color: #4ade80; font-weight: bold; }
+  .fail { color: #f87171; font-weight: bold; }
+</style>
+</head>
+<body>
+  <h1>Shadow DOM + &lt;template&gt; + &lt;slot&gt; + Custom Elements v1</h1>
+  <div class="subtitle">Проверка инкапсуляции стилей, слотов, :host, ::slotted и Constructable Stylesheets</div>
+
+  <template id="yt-card-tmpl">
+    <style>
+      :host {
+        display: block;
+        background: #1e293b;
+        border: 1px solid #334155;
+        border-radius: 12px;
+        padding: 16px;
+      }
+      :host([featured]) {
+        border-color: #38bdf8;
+        background: #172554;
+      }
+      .thumb {
+        width: 100%;
+        height: 96px;
+        border-radius: 8px;
+        background: linear-gradient(135deg, #2563eb, #7c3aed);
+        margin-bottom: 12px;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        font-weight: bold;
+        color: #ffffff;
+      }
+      .card-title {
+        color: #f8fafc;
+        font-size: 17px;
+        font-weight: bold;
+        margin-bottom: 6px;
+      }
+      .meta {
+        color: #94a3b8;
+        font-size: 13px;
+      }
+      ::slotted([slot="tag"]) {
+        margin-right: 8px;
+      }
+    </style>
+    <div class="thumb"><slot name="preview">VIDEO PREVIEW</slot></div>
+    <div class="card-title"><slot name="title">Без названия</slot></div>
+    <div class="meta"><slot name="tag"></slot><slot>Описание по умолчанию</slot></div>
+  </template>
+
+  <div class="grid">
+    <ipo-video-card id="card1" featured data-views="125K">
+      <span slot="preview">SHADOW SLOT #1 (4K 60FPS)</span>
+      <span slot="title">Нативный Shadow DOM в IPO Browser</span>
+      <span slot="tag" class="badge">LIVE</span>
+      Слот по умолчанию + :host([featured])
+    </ipo-video-card>
+
+    <ipo-video-card id="card2" data-views="42K">
+      <span slot="title">Инкапсуляция CSS и Custom Elements</span>
+      Fallback-превью из &lt;template&gt; + Constructable CSSStyleSheet
+    </ipo-video-card>
+  </div>
+
+  <div id="results">Запуск тестов...</div>
+
+  <script>
+    const logs = [];
+    function check(name, cond, detail) {
+      logs.push(`<div class="${cond ? 'pass' : 'fail'}">[${cond ? 'PASS' : 'FAIL'}] ${name}${detail ? ' — ' + detail : ''}</div>`);
+    }
+
+    class IpoVideoCard extends HTMLElement {
+      static get observedAttributes() { return ['data-views']; }
+      constructor() {
+        super();
+        const sr = this.attachShadow({ mode: 'open' });
+        const tmpl = document.getElementById('yt-card-tmpl');
+        sr.appendChild(document.importNode(tmpl.content, true));
+
+        const extra = new CSSStyleSheet();
+        extra.replaceSync('.views-pill { margin-top: 8px; font-size: 12px; color: #38bdf8; }');
+        sr.adoptedStyleSheets = [extra];
+
+        this._viewsEl = document.createElement('div');
+        this._viewsEl.className = 'views-pill';
+        sr.appendChild(this._viewsEl);
+      }
+      attributeChangedCallback(name, _oldVal, newVal) {
+        if (name === 'data-views' && this._viewsEl) {
+          this._viewsEl.textContent = 'Просмотров: ' + newVal;
+        }
+      }
+      connectedCallback() {
+        this.dataset.connected = 'yes';
+      }
+    }
+
+    customElements.define('ipo-video-card', IpoVideoCard);
+
+    const c1 = document.getElementById('card1');
+    const c2 = document.getElementById('card2');
+    check('customElements.define & upgrade', c1 instanceof IpoVideoCard && c1.dataset.connected === 'yes', 'connectedCallback выполнен');
+    check('Element.shadowRoot (open)', !!c1.shadowRoot && c1.shadowRoot.host === c1, 'mode=' + (c1.shadowRoot && c1.shadowRoot.mode));
+    check('HTMLTemplateElement.content & importNode', !!c1.shadowRoot.querySelector('.card-title'), 'шаблон клонирован');
+    const titleSlot = c1.shadowRoot.querySelector('slot[name="title"]');
+    const assigned = titleSlot ? titleSlot.assignedElements() : [];
+    check('HTMLSlotElement.assignedElements()', assigned.length === 1 && assigned[0].textContent.includes('Нативный Shadow DOM'), 'count=' + assigned.length);
+    check('Node.getRootNode({composed:true})', c1.shadowRoot.querySelector('.thumb').getRootNode() === c1.shadowRoot && c1.shadowRoot.querySelector('.thumb').getRootNode({composed:true}) === document, 'ok');
+    check('observedAttributes / attributeChangedCallback', c2.shadowRoot.querySelector('.views-pill').textContent.includes('42K'), c2.shadowRoot.querySelector('.views-pill').textContent);
+
+    let composedReceived = false;
+    c1.addEventListener('ipo-ping', () => { composedReceived = true; });
+    c1.shadowRoot.querySelector('.thumb').dispatchEvent(new CustomEvent('ipo-ping', { bubbles: true, composed: true }));
+    check('Composed CustomEvent across ShadowRoot', composedReceived, 'composed:true');
+
+    document.getElementById('results').innerHTML = logs.join('');
+  </script>
+</body>
+</html>

@@ -5,7 +5,7 @@
 .PHONY: applications clean-applications
 
 APPS_SRCS_RAW    := $(shell find $(APPS_DIR) -maxdepth 2 -name "*.c" -type f)
-GENERIC_APP_SRCS := $(filter-out $(APPS_DIR)/tcc/% $(APPS_DIR)/lua/% $(APPS_DIR)/micropython/% $(APPS_DIR)/nasm/% $(APPS_DIR)/doom/% $(APPS_DIR)/wolf3d/% $(APPS_DIR)/quake/% $(APPS_DIR)/links/% $(APPS_DIR)/git/% $(APPS_DIR)/pacman/% $(APPS_DIR)/donkey_kong/% $(APPS_DIR)/pokered/% $(APPS_DIR)/tetris/% $(APPS_DIR)/mario/% $(APPS_DIR)/zelda/% $(APPS_DIR)/invaders/% $(APPS_DIR)/spacewar/% $(APPS_DIR)/binfmt/% $(APPS_DIR)/elf_loader/% $(APPS_DIR)/SENSE-The-Game/%, $(APPS_SRCS_RAW))
+GENERIC_APP_SRCS := $(filter-out $(APPS_DIR)/tcc/% $(APPS_DIR)/lua/% $(APPS_DIR)/micropython/% $(APPS_DIR)/nasm/% $(APPS_DIR)/doom/% $(APPS_DIR)/wolf3d/% $(APPS_DIR)/quake/% $(APPS_DIR)/git/% $(APPS_DIR)/pacman/% $(APPS_DIR)/donkey_kong/% $(APPS_DIR)/pokered/% $(APPS_DIR)/tetris/% $(APPS_DIR)/mario/% $(APPS_DIR)/zelda/% $(APPS_DIR)/invaders/% $(APPS_DIR)/spacewar/% $(APPS_DIR)/binfmt/% $(APPS_DIR)/elf_loader/% $(APPS_DIR)/elf64_loader/% $(APPS_DIR)/SENSE-The-Game/%, $(APPS_SRCS_RAW))
 SENSE_PORT_DIR   := $(APPS_DIR)/SENSE-The-Game
 SENSE_UPSTREAM   := $(THIRD_PARTY_DIR)/SENSE-The-Game/app/src/main
 SENSE_CPP_DIR    := $(SENSE_UPSTREAM)/cpp
@@ -16,7 +16,6 @@ SENSE_STAMP      := $(SENSE_BUILD_DIR)/SENSE-The-Game.stamp
 SENSE_HAVE_UPSTREAM := $(and $(wildcard $(SENSE_CPP_DIR)/main.cpp),$(wildcard $(SENSE_ASSETS_DIR)/icon.bmp))
 
 APPS_BINS        := $(patsubst $(APPS_DIR)/%.c, $(APPS_BUILD)/%.bin, $(GENERIC_APP_SRCS)) \
-                    $(APPS_BUILD)/links/links.bin \
                     $(APPS_BUILD)/git/git.bin \
                     $(APPS_BUILD)/pacman/pacman.bin \
                     $(APPS_BUILD)/donkey_kong/donkey_kong.bin \
@@ -32,19 +31,39 @@ APPS_BINS        := $(patsubst $(APPS_DIR)/%.c, $(APPS_BUILD)/%.bin, $(GENERIC_A
                     $(APPS_BUILD)/quake/quake.bin \
                     $(if $(SENSE_HAVE_UPSTREAM),$(SENSE_STAMP)) \
                     $(APPS_BUILD)/binfmt/binfmt.bin \
-                    $(APPS_BUILD)/elf_loader/elf_loader.bin
+                    $(APPS_BUILD)/elf_loader/elf_loader.bin \
+                    $(APPS_BUILD)/elf64_loader/elf64_loader.bin
 
 APP_ENTRY_OBJ    := $(APPS_BUILD)/entry.o
 
-applications: lib $(APPS_BINS)
+FF_WAYLAND_DIR   := $(PORTS_DIR)/ipo_wayland
+FF_STAGE_DIR     := $(PORTS_DIR)/ff_rootfs
+FF_ROOTFS_DIR    := $(PORTS_DIR)/rootfs
+FF_SYSROOT_DIR   := $(PORTS_DIR)/sysroot
+FF_TC_CC         := $(PROJECT_ROOT)/toolchain_x86_64/bin/x86_64-linux-gcc
+FF_TC_STRIP      := $(PROJECT_ROOT)/toolchain_x86_64/bin/x86_64-linux-strip
+FF_WAYLAND_SO    := $(FF_ROOTFS_DIR)/usr/lib/libipo_wayland_host.so
+FF_RUNTIME_STAMP := $(APPS_BUILD)/firefox/firefox_runtime.stamp
 
-.PHONY: links links-force git git-force pacman pacman-force donkey_kong donkey_kong-force pokered pokered-force tetris tetris-force mario mario-force zelda zelda-force invaders invaders-force spacewar spacewar-force wolf3d wolf3d-force quake quake-force
-links: lib $(APPS_BUILD)/links/links.bin
+applications: lib $(APPS_BINS) $(FF_RUNTIME_STAMP)
 
-links-force:
+.PHONY: git git-force pacman pacman-force donkey_kong donkey_kong-force pokered pokered-force tetris tetris-force mario mario-force zelda zelda-force invaders invaders-force spacewar spacewar-force wolf3d wolf3d-force quake quake-force
 
-$(APPS_BUILD)/links/links.bin: links-force $(USER_LIBC_A) $(USER_LIBM_A) $(USER_LIBCXX_A) $(APP_LIB_A) $(BEARSSL_LIB_A)
-	$(MAKE) -C $(APPS_DIR)/links links
+ifneq ($(wildcard $(FF_TC_CC)),)
+$(FF_WAYLAND_SO): $(FF_WAYLAND_DIR)/ipo_wayland.c $(FF_WAYLAND_DIR)/xdg-shell-protocol.c $(FF_WAYLAND_DIR)/ipo_xkb_us.h $(FF_WAYLAND_DIR)/xdg-shell-server-protocol.h
+	@mkdir -p $(dir $@) $(FF_SYSROOT_DIR)/usr/lib
+	@echo "[firefox] Building Wayland host compositor: $@"
+	@$(FF_TC_CC) -shared -fPIC -O2 -I$(FF_SYSROOT_DIR)/usr/include \
+		$(FF_WAYLAND_DIR)/ipo_wayland.c $(FF_WAYLAND_DIR)/xdg-shell-protocol.c \
+		-L$(FF_SYSROOT_DIR)/usr/lib -lwayland-server -lpthread -o $@
+	@$(FF_TC_STRIP) --strip-unneeded $@
+endif
+
+$(FF_RUNTIME_STAMP): $(APPS_BUILD)/firefox/firefox.bin $(if $(wildcard $(FF_TC_CC)),$(FF_WAYLAND_SO)) $(PROJECT_ROOT)/scripts/prepare_firefox_runtime.sh
+	@mkdir -p $(dir $@)
+	@echo "[firefox] Preparing Firefox runtime & rootfs staging..."
+	@bash $(PROJECT_ROOT)/scripts/prepare_firefox_runtime.sh
+	@touch $@
 
 git: lib $(APPS_BUILD)/git/git.bin
 
@@ -332,9 +351,9 @@ $(SENSE_BUILD_DIR)/wuffs/wuffs-v0.4.o: $(THIRD_PARTY_DIR)/wuffs/wuffs-v0.4.c
 	@mkdir -p $(dir $@)
 	$(CC) -c $< -o $@ $(APPS_CFLAGS) -std=gnu11 -DWUFFS_IMPLEMENTATION -Wno-unused-function -Wno-unused-parameter
 
-$(SENSE_BUILD_DIR)/wuffs/image_wuffs.o: $(THIRD_PARTY_DIR)/northstar_media/image_wuffs.c $(APPS_DIR)/links/port/media/glib.h
+$(SENSE_BUILD_DIR)/wuffs/image_wuffs.o: $(THIRD_PARTY_DIR)/northstar_media/image_wuffs.c $(THIRD_PARTY_DIR)/northstar_media/glib.h
 	@mkdir -p $(dir $@)
-	$(CC) -c $< -o $@ $(APPS_CFLAGS) -std=gnu11 -I$(APPS_DIR)/links/port/media -iquote $(THIRD_PARTY_DIR)/northstar_media -iquote $(THIRD_PARTY_DIR)/wuffs -Wno-unused-function
+	$(CC) -c $< -o $@ $(APPS_CFLAGS) -std=gnu11 -I$(THIRD_PARTY_DIR)/northstar_media -iquote $(THIRD_PARTY_DIR)/wuffs -Wno-unused-function
 
 $(SENSE_STAMP): $(SENSE_CPP_OBJS) $(SENSE_SDL_OBJS) $(USER_CRT0) $(APP_LIB_A) $(USER_LIBC_A) $(USER_LIBM_A) $(USER_LIBCXX_A) $(LIB_DIR)/linker.ld
 	@mkdir -p $(dir $@)
@@ -391,7 +410,7 @@ $(APPS_BUILD)/elf_loader/loader_entry.o: $(APPS_DIR)/elf_loader/loader_entry.s
 
 $(APPS_BUILD)/elf_loader/elf_loader.o: $(APPS_DIR)/elf_loader/elf_loader.c
 	@mkdir -p $(dir $@)
-	$(CC) -m32 -O2 -fno-pic -fno-pie -fno-jump-tables -fno-stack-protector -ffreestanding -fno-builtin -nostdlib -nostdinc -I$(INCLUDE_DIR) -c $< -o $@
+	$(CC) -m32 -march=i486 -mtune=generic -mno-sse -mno-mmx -O2 -fno-pic -fno-pie -fno-jump-tables -fno-stack-protector -ffreestanding -fno-builtin -nostdlib -nostdinc -I$(INCLUDE_DIR) -c $< -o $@
 
 $(APPS_BUILD)/elf_loader/elf_loader.bin: $(APPS_BUILD)/elf_loader/loader_entry.o $(APPS_BUILD)/elf_loader/elf_loader.o $(APPS_DIR)/elf_loader/loader.ld
 	@mkdir -p $(dir $@)
@@ -409,6 +428,10 @@ $(APPS_BUILD)/elf_loader/elf_loader.bin: $(APPS_BUILD)/elf_loader/loader_entry.o
 GENERIC_APP_OBJS := $(patsubst $(APPS_DIR)/%.c, $(APPS_BUILD)/%.o, $(GENERIC_APP_SRCS))
 -include $(GENERIC_APP_OBJS:.o=.d)
 
+$(APPS_BUILD)/gl_%.o: $(APPS_DIR)/gl_%.c
+	@mkdir -p $(dir $@)
+	$(CC) -c $< -o $@ -std=gnu11 -g -MMD -MP $(APPS_CFLAGS) -march=pentium4 -msse2 -mfpmath=sse -mstackrealign
+
 $(APPS_BUILD)/%.o: $(APPS_DIR)/%.c
 	@mkdir -p $(dir $@)
 	$(CC) -c $< -o $@ -std=gnu11 -g -MMD -MP $(APPS_CFLAGS)
@@ -421,6 +444,27 @@ $(APPS_BUILD)/%.bin: $(APPS_BUILD)/%.o $(APP_ENTRY_OBJ) $(APP_LIB_A) $(USER_LIBC
 		-Wl,--allow-multiple-definition \
 		-Wl,--start-group $(USER_LIBC_A) $(USER_LIBM_A) $(APP_LIB_A) -lgcc -Wl,--end-group -o $@.elf -nostdlib -nostartfiles 2>&1 | grep -v "PIE\|relocation" || true
 	@cp $@.elf $@
+	@rm -f $@.elf
+	@SIZE=$$(stat -c%s "$@" 2>/dev/null || stat -f%z "$@" 2>/dev/null); \
+	echo "[applications] ✓ Created: $@ ($$SIZE bytes)"
+
+# ------------------------------------------------------------------------------
+# 64-bit Long Mode ELF64 Runner (elf64_loader)
+# ------------------------------------------------------------------------------
+$(APPS_BUILD)/elf64_loader/loader64_entry.o: $(APPS_DIR)/elf64_loader/loader64_entry.s
+	@mkdir -p $(dir $@)
+	$(CC) -m32 -c $< -o $@ -fno-pic -fno-pie
+
+$(APPS_BUILD)/elf64_loader/elf64_loader.o: $(APPS_DIR)/elf64_loader/elf64_loader.c
+	@mkdir -p $(dir $@)
+	$(CC) -m32 -march=i486 -mtune=generic -mno-sse -mno-mmx -O2 -fno-pic -fno-pie -fno-jump-tables -fno-stack-protector -ffreestanding -fno-builtin -nostdlib -nostdinc -I$(INCLUDE_DIR) -c $< -o $@
+
+$(APPS_BUILD)/elf64_loader/elf64_loader.bin: $(APPS_BUILD)/elf64_loader/loader64_entry.o $(APPS_BUILD)/elf64_loader/elf64_loader.o $(APPS_DIR)/elf64_loader/loader64.ld
+	@mkdir -p $(dir $@)
+	@echo "[applications] Building elf64_loader: $< → $@"
+	@$(LD) -m elf_i386 -T $(APPS_DIR)/elf64_loader/loader64.ld $(APPS_BUILD)/elf64_loader/loader64_entry.o $(APPS_BUILD)/elf64_loader/elf64_loader.o $(LIBGCC_A) -o $@.elf
+	@$(OBJCOPY) --set-section-flags .bss=alloc,load,contents \
+		-j .text -j .rodata -j .data -j .bss -O binary $@.elf $@
 	@rm -f $@.elf
 	@SIZE=$$(stat -c%s "$@" 2>/dev/null || stat -f%z "$@" 2>/dev/null); \
 	echo "[applications] ✓ Created: $@ ($$SIZE bytes)"

@@ -1,0 +1,7 @@
+prefix=/home/ipoleksenko/Project/IPO_OS_Software/ports/sysroot/usr
+datarootdir=${prefix}/share
+pkgdatadir=${pc_sysrootdir}${datarootdir}/wayland-protocols
+
+Name: Wayland Protocols
+Description: Wayland protocol files
+Version: 1.38

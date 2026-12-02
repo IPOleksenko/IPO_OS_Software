@@ -229,9 +229,10 @@ tcp_tcb_t *tcp_find_listener(ip4_addr_t local_ip, uint16_t local_port) {
     return NULL;
 }
 
-int tcp_send_segment(tcp_tcb_t *tcb, uint8_t flags, const void *data, uint16_t len,
-                     uint16_t mss, uint32_t default_rto_ms, uint32_t max_rto_ms,
-                     uint8_t max_retries, uint32_t time_wait_ms) {
+static int tcp_send_segment_seq(tcp_tcb_t *tcb, uint8_t flags, const void *data, uint16_t len,
+                                uint32_t seq_num, bool advance_snd_nxt,
+                                uint16_t mss, uint32_t default_rto_ms, uint32_t max_rto_ms,
+                                uint8_t max_retries, uint32_t time_wait_ms) {
     if (!tcb || (!data && len > 0)) return -1;
     if ((size_t)len > 65535u - sizeof(tcp_header_t) - 20u) return -1;
 
@@ -256,7 +257,7 @@ int tcp_send_segment(tcp_tcb_t *tcb, uint8_t flags, const void *data, uint16_t l
     uint32_t max_hdr_wnd = (uint32_t)((1ULL << (sizeof(hdr->window_size) * 8u)) - 1ULL);
     hdr->src_port = htons(tcb->local_port);
     hdr->dst_port = htons(tcb->remote_port);
-    hdr->seq_num = htonl(tcb->snd_nxt);
+    hdr->seq_num = htonl(seq_num);
     hdr->ack_num = (flags & TCP_FLAG_ACK) ? htonl(tcb->rcv_nxt) : 0;
     hdr->data_offset = (sizeof(tcp_header_t) / 4) << 4;
     hdr->flags = flags;
@@ -273,11 +274,22 @@ int tcp_send_segment(tcp_tcb_t *tcb, uint8_t flags, const void *data, uint16_t l
     int res = ip4_send(dst_ip, IPPROTO_TCP, 64, packet, seg_len);
     kfree(packet);
 
-    /* Update send sequence state */
-    tcb->snd_nxt += (uint32_t)len + ((flags & (TCP_FLAG_SYN | TCP_FLAG_FIN)) ? 1u : 0u);
-    tcb->last_tx_ms = timer_millis();
+    if (advance_snd_nxt) {
+        tcb->snd_nxt += (uint32_t)len + ((flags & (TCP_FLAG_SYN | TCP_FLAG_FIN)) ? 1u : 0u);
+    }
+    if (len > 0 || (flags & (TCP_FLAG_SYN | TCP_FLAG_FIN)) || !advance_snd_nxt) {
+        tcb->last_tx_ms = timer_millis();
+    }
 
     return res;
+}
+
+int tcp_send_segment(tcp_tcb_t *tcb, uint8_t flags, const void *data, uint16_t len,
+                     uint16_t mss, uint32_t default_rto_ms, uint32_t max_rto_ms,
+                     uint8_t max_retries, uint32_t time_wait_ms) {
+    if (!tcb) return -1;
+    return tcp_send_segment_seq(tcb, flags, data, len, tcb->snd_nxt, true,
+                                mss, default_rto_ms, max_rto_ms, max_retries, time_wait_ms);
 }
 
 int tcp_send_ack(tcp_tcb_t *tcb) {
@@ -538,16 +550,23 @@ void tcp_receive(ip4_addr_t src_ip, ip4_addr_t dst_ip, const void *payload, uint
                 TCP_SEQ_GT(ack_num, tcb->snd_una) &&
                 TCP_SEQ_LEQ(ack_num, tcb->snd_nxt)) {
                 size_t bytes_acked = (size_t)(ack_num - tcb->snd_una);
-                dyn_buf_consume(&tcb->tx_buf, NULL, bytes_acked);
+                size_t drop_tx = (bytes_acked <= tcb->tx_buf.size) ? bytes_acked : tcb->tx_buf.size;
+                if (drop_tx > 0) {
+                    dyn_buf_consume(&tcb->tx_buf, NULL, drop_tx);
+                }
                 tcb->snd_una = ack_num;
                 tcb->retrans_count = 0;
                 tcb->rto_ms = tcb->default_rto_ms ? tcb->default_rto_ms : default_rto_ms;
+                tcb->last_tx_ms = timer_millis();
             }
 
             if (tcp_data_len > 0) {
-                if (seq_num == tcb->rcv_nxt) {
-                    if (dyn_buf_append(&tcb->rx_buf, tcp_data, tcp_data_len)) {
-                        tcb->rcv_nxt += tcp_data_len;
+                uint32_t end_seq = seq_num + (uint32_t)tcp_data_len;
+                if (TCP_SEQ_LEQ(seq_num, tcb->rcv_nxt) && TCP_SEQ_GT(end_seq, tcb->rcv_nxt)) {
+                    uint32_t skip = tcb->rcv_nxt - seq_num;
+                    uint16_t take_in = (uint16_t)(tcp_data_len - skip);
+                    if (dyn_buf_append(&tcb->rx_buf, tcp_data + skip, take_in)) {
+                        tcb->rcv_nxt += take_in;
                         /* Drain any contiguous out-of-order segments already queued */
                         bool drained;
                         do {
@@ -557,11 +576,11 @@ void tcp_receive(ip4_addr_t src_ip, ip4_addr_t dst_ip, const void *payload, uint
                                 uint32_t s_seq = tcb->ooo[oi].seq;
                                 uint16_t s_len = tcb->ooo[oi].len;
                                 if (TCP_SEQ_LEQ(s_seq, tcb->rcv_nxt)) {
-                                    uint32_t end_seq = s_seq + (uint32_t)s_len;
-                                    if (TCP_SEQ_GT(end_seq, tcb->rcv_nxt)) {
-                                        uint32_t skip = tcb->rcv_nxt - s_seq;
-                                        uint16_t take = (uint16_t)(s_len - skip);
-                                        if (dyn_buf_append(&tcb->rx_buf, tcb->ooo[oi].data + skip, take)) {
+                                    uint32_t ooo_end = s_seq + (uint32_t)s_len;
+                                    if (TCP_SEQ_GT(ooo_end, tcb->rcv_nxt)) {
+                                        uint32_t ooo_skip = tcb->rcv_nxt - s_seq;
+                                        uint16_t take = (uint16_t)(s_len - ooo_skip);
+                                        if (dyn_buf_append(&tcb->rx_buf, tcb->ooo[oi].data + ooo_skip, take)) {
                                             tcb->rcv_nxt += take;
                                         }
                                     }
@@ -785,22 +804,19 @@ void tcp_poll(uint16_t mss, uint32_t default_rto_ms, uint32_t max_rto_ms,
                                   curr->retrans_count, curr->rto_ms, tcp_state_to_str(curr->state));
 
                     if (curr->state == TCP_STATE_SYN_SENT) {
-                        curr->snd_nxt = curr->iss;
-                        tcp_send_segment(curr, TCP_FLAG_SYN, NULL, 0,
-                                         cur_mss, cur_def_rto, cur_max_rto, cur_max_retries, cur_tw_ms);
+                        tcp_send_segment_seq(curr, TCP_FLAG_SYN, NULL, 0, curr->iss, false,
+                                             cur_mss, cur_def_rto, cur_max_rto, cur_max_retries, cur_tw_ms);
                     } else if (curr->state == TCP_STATE_SYN_RECEIVED) {
-                        curr->snd_nxt = curr->iss;
-                        tcp_send_segment(curr, TCP_FLAG_SYN | TCP_FLAG_ACK, NULL, 0,
-                                         cur_mss, cur_def_rto, cur_max_rto, cur_max_retries, cur_tw_ms);
+                        tcp_send_segment_seq(curr, TCP_FLAG_SYN | TCP_FLAG_ACK, NULL, 0, curr->iss, false,
+                                             cur_mss, cur_def_rto, cur_max_rto, cur_max_retries, cur_tw_ms);
                     } else if (curr->tx_buf.size > 0) {
                         size_t chunk = curr->tx_buf.size < cur_mss ? curr->tx_buf.size : cur_mss;
-                        curr->snd_nxt = curr->snd_una;
-                        tcp_send_segment(curr, TCP_FLAG_ACK | TCP_FLAG_PSH, curr->tx_buf.data, (uint16_t)chunk,
-                                         cur_mss, cur_def_rto, cur_max_rto, cur_max_retries, cur_tw_ms);
+                        tcp_send_segment_seq(curr, TCP_FLAG_ACK | TCP_FLAG_PSH, curr->tx_buf.data, (uint16_t)chunk,
+                                             curr->snd_una, false,
+                                             cur_mss, cur_def_rto, cur_max_rto, cur_max_retries, cur_tw_ms);
                     } else if (curr->state == TCP_STATE_FIN_WAIT_1 || curr->state == TCP_STATE_LAST_ACK) {
-                        curr->snd_nxt = curr->snd_una;
-                        tcp_send_segment(curr, TCP_FLAG_FIN | TCP_FLAG_ACK, NULL, 0,
-                                         cur_mss, cur_def_rto, cur_max_rto, cur_max_retries, cur_tw_ms);
+                        tcp_send_segment_seq(curr, TCP_FLAG_FIN | TCP_FLAG_ACK, NULL, 0, curr->snd_una, false,
+                                             cur_mss, cur_def_rto, cur_max_rto, cur_max_retries, cur_tw_ms);
                     }
                 }
             }

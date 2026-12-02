@@ -10,6 +10,7 @@
 #define O_APPEND 0x0400
 #define O_NONBLOCK 0x0800
 #define O_NDELAY   O_NONBLOCK
+#define O_CLOEXEC  0x80000
 
 #define F_DUPFD         0
 #define F_GETFD         1

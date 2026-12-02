@@ -28,10 +28,17 @@ void net_lock_acquire(void) {
         return;
     }
     uintptr_t expected = 0u;
+    uint32_t spins = 0u;
     while (!__atomic_compare_exchange_n(&s_net_owner, &expected, me, false,
                                         __ATOMIC_ACQUIRE, __ATOMIC_RELAXED)) {
         expected = 0u;
-        __asm__ volatile("pause");
+        if (++spins >= 64u) {
+            spins = 0u;
+            ipo_syscall(IPO_SYSCALL_PROCESS_YIELD, 0, NULL);
+            me = net_lock_self_token();
+        } else {
+            __asm__ volatile("pause");
+        }
     }
     s_net_depth = 1u;
 }

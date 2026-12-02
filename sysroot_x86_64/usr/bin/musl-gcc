@@ -1,0 +1,2 @@
+#!/bin/sh
+exec "${REALGCC:-x86_64-linux-gnu-gcc}" "$@" -specs "/home/ipoleksenko/Project/IPO_OS_Software/sysroot_x86_64/usr/lib/musl-gcc.specs"

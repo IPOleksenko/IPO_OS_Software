@@ -3,5 +3,6 @@
 /drivers/rtl8139
 /drivers/touchpad
 /drivers/gamepad
+/drivers/posix
 /applications/binfmt
 

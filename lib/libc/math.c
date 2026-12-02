@@ -472,3 +472,155 @@ double lgamma(double x) {
     return log(fabs(tgamma(x)));
 }
 
+double hypot(double x, double y) {
+    if (isinf(x) || isinf(y)) return HUGE_VAL;
+    if (isnan(x) || isnan(y)) return (double)NAN;
+    double ax = fabs(x);
+    double ay = fabs(y);
+    if (ax < ay) { double t = ax; ax = ay; ay = t; }
+    if (ax == 0.0) return 0.0;
+    double r = ay / ax;
+    return ax * sqrt(1.0 + r * r);
+}
+
+double copysign(double x, double y) {
+    return __builtin_copysign(x, y);
+}
+
+float copysignf(float x, float y) {
+    return __builtin_copysignf(x, y);
+}
+
+double scalbn(double x, int n) {
+    return ldexp(x, n);
+}
+
+float scalbnf(float x, int n) {
+    return (float)ldexp((double)x, n);
+}
+
+double log1p(double x) {
+    if (x < -1.0) return (double)NAN;
+    if (x == -1.0) return -HUGE_VAL;
+    if (fabs(x) < 1e-4) {
+        return x - 0.5 * x * x + (x * x * x) / 3.0 - (x * x * x * x) / 4.0;
+    }
+    return log(1.0 + x);
+}
+
+float log1pf(float x) {
+    return (float)log1p((double)x);
+}
+
+double cbrt(double x) {
+    if (x == 0.0 || isnan(x) || isinf(x)) return x;
+    double ax = fabs(x);
+    double r = pow(ax, 1.0 / 3.0);
+    r = (2.0 * r + ax / (r * r)) / 3.0;
+    return x < 0.0 ? -r : r;
+}
+
+float cbrtf(float x) {
+    return (float)cbrt((double)x);
+}
+
+double fmin(double x, double y) {
+    if (isnan(x)) return y;
+    if (isnan(y)) return x;
+    return (x < y) ? x : y;
+}
+
+float fminf(float x, float y) {
+    if (isnan(x)) return y;
+    if (isnan(y)) return x;
+    return (x < y) ? x : y;
+}
+
+double fmax(double x, double y) {
+    if (isnan(x)) return y;
+    if (isnan(y)) return x;
+    return (x > y) ? x : y;
+}
+
+float fmaxf(float x, float y) {
+    if (isnan(x)) return y;
+    if (isnan(y)) return x;
+    return (x > y) ? x : y;
+}
+
+float atan2f(float y, float x) {
+    return (float)atan2((double)y, (double)x);
+}
+
+float asinf(float x) {
+    return (float)asin((double)x);
+}
+
+float acosf(float x) {
+    return (float)acos((double)x);
+}
+
+float fmodf(float x, float y) {
+    return (float)fmod((double)x, (double)y);
+}
+
+float roundf(float x) {
+    return (float)round((double)x);
+}
+
+float truncf(float x) {
+    return (float)trunc((double)x);
+}
+
+float log10f(float x) {
+    return (float)log10((double)x);
+}
+
+float log2f(float x) {
+    return (float)log2((double)x);
+}
+
+float ldexpf(float x, int exp) {
+    return (float)ldexp((double)x, exp);
+}
+
+float frexpf(float x, int *exp) {
+    return (float)frexp((double)x, exp);
+}
+
+long lround(double x) {
+    return (long)round(x);
+}
+
+long lroundf(float x) {
+    return (long)round((double)x);
+}
+
+long long llround(double x) {
+    return (long long)round(x);
+}
+
+long long llroundf(float x) {
+    return (long long)round((double)x);
+}
+
+long lrint(double x) {
+    long res;
+    __asm__ __volatile__ ("fistpl %0" : "=m" (res) : "t" (x) : "st");
+    return res;
+}
+
+long lrintf(float x) {
+    return lrint((double)x);
+}
+
+long long llrint(double x) {
+    long long res;
+    __asm__ __volatile__ ("fistpll %0" : "=m" (res) : "t" (x) : "st");
+    return res;
+}
+
+long long llrintf(float x) {
+    return llrint((double)x);
+}
+

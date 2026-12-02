@@ -195,7 +195,7 @@ const char* vga_font_get_current_name(void) {
     static char *font_name = NULL;
     static size_t font_name_cap = 0u;
     size_t try_cap = (font_name_cap >= 64u) ? font_name_cap : 64u;
-    while (try_cap <= 65536u) {
+    for (;;) {
         if (!font_name || try_cap > font_name_cap) {
             char *nb = (char *)realloc(font_name, try_cap);
             if (!nb) return "Default";
@@ -211,6 +211,7 @@ const char* vga_font_get_current_name(void) {
         if (strlen(font_name) + 1u < font_name_cap) {
             return font_name[0] ? font_name : "Default";
         }
+        if (try_cap > SIZE_MAX / 2u) break;
         try_cap *= 2u;
     }
     return (font_name && font_name[0]) ? font_name : "Default";

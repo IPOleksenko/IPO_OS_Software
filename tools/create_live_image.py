@@ -3,12 +3,13 @@
 tools/create_live_image.py - Builds a unified, bootable Live USB image for IPO_OS.
 
 Layout of the unified Live USB medium (128 MB raw disk):
-  Sector 0 (LBA 0):       MBR Bootloader with valid MBR Partition 1 entry (Type 0x83, LBA 2048)
-  Sectors 1..N:           Kernel binary (sectors 1..~820)
-  Sectors 2030:           Storage Pool Primary Superblock ('IPO_STORAGE_POOL', member ata0)
-  Sectors 2031..2038:     Storage Pool WAL Journal (clean initialized)
-  Sectors 2039:           Storage Pool Backup Superblock
-  Sectors 2048+:          IPO_FS Filesystem Partition (/applications, /autorun, fonts, tools)
+  Sector 0 (LBA 0):       Protective MBR (Type 0xEE) + Bootloader
+  Sectors 1..33:          GPT Header & Partition Entries (populated dynamically on boot)
+  Sectors 34..N:          Kernel binary
+  Sectors 4078:           Storage Pool Primary Superblock ('IPO_STORAGE_POOL', member ata0)
+  Sectors 4079..4086:     Storage Pool WAL Journal (clean initialized)
+  Sectors 4087:           Storage Pool Backup Superblock
+  Sectors 4096+:          IPO_FS Filesystem Partition (/applications, /autorun, fonts, tools)
 
 This allows writing the image directly to any USB flash drive
 and booting on any PC without installation, preserving all changes on the USB flash drive.
@@ -21,10 +22,11 @@ import struct
 import sys
 
 SECTOR_SIZE = 512
-FS_START_LBA = 2048
-SB_PRIMARY_LBA = 2030
-SB_BACKUP_LBA = 2039
-WAL_JOURNAL_LBA = 2031
+KERNEL_START_LBA = 34
+FS_START_LBA = 4096
+SB_PRIMARY_LBA = 4078
+SB_BACKUP_LBA = 4087
+WAL_JOURNAL_LBA = 4079
 WAL_JOURNAL_SECTORS = 8
 
 STORAGE_POOL_MAGIC = 0x504F4F4C  # 'POOL'
@@ -130,7 +132,7 @@ def main():
             return 1
         os_bytes = args.os_image.read_bytes()
         boot_bytes = os_bytes[:SECTOR_SIZE]
-        kernel_bytes = os_bytes[SECTOR_SIZE:]
+        kernel_bytes = os_bytes[KERNEL_START_LBA * SECTOR_SIZE:]
     else:
         if not args.boot.exists() or not args.kernel.exists():
             print(f"Error: boot.bin or kernel.bin not found. Specify --os-image IPO_OS.bin or run make first.")
@@ -168,9 +170,10 @@ def main():
     # Sector 0: MBR Bootloader
     image_data[0:SECTOR_SIZE] = mbr_sector
 
-    # Sectors 1..N: Kernel
+    # Sectors 34..N: Kernel
     kernel_len = len(kernel_bytes)
-    image_data[SECTOR_SIZE:SECTOR_SIZE + kernel_len] = kernel_bytes
+    kernel_off = KERNEL_START_LBA * SECTOR_SIZE
+    image_data[kernel_off:kernel_off + kernel_len] = kernel_bytes
 
     # Sector 2030: Primary Superblock
     image_data[SB_PRIMARY_LBA * SECTOR_SIZE:(SB_PRIMARY_LBA + 1) * SECTOR_SIZE] = sb_bytes

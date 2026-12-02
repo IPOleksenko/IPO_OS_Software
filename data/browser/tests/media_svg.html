@@ -1,0 +1,32 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<title>Images, SVG &amp; Typography Test</title>
+<style>
+  body { margin: 0; padding: 24px; font-family: sans-serif; background: #0f172a; color: #e2e8f0; }
+  .card { background: #1e293b; border: 1px solid #334155; border-radius: 10px; padding: 16px; margin-bottom: 16px; }
+  .mono { font-family: monospace; color: #38bdf8; }
+  .serif { font-family: serif; font-size: 18px; color: #fde68a; }
+</style>
+</head>
+<body>
+  <h1 style="color:#38bdf8;">SVG, Raster Images &amp; TrueType Fonts</h1>
+  <div class="card">
+    <h2>Кириллица, Latin &amp; Monospace (DejaVu TTF)</h2>
+    <p>Обычный шрифт (sans-serif): Съешь же ещё этих мягких французских булок, да выпей чаю. 0123456789!</p>
+    <p class="serif">Антиква (serif): The quick brown fox jumps over the lazy dog — Проверка засечек.</p>
+    <p class="mono">Моноширинный (monospace): int main(void) { return 0; } // ASCII + UTF-8</p>
+  </div>
+  <div class="card">
+    <h2>Inline &lt;svg&gt;</h2>
+    <svg width="240" height="80" viewBox="0 0 240 80">
+      <rect x="4" y="4" width="232" height="72" rx="12" fill="#1d4ed8" stroke="#60a5fa" stroke-width="2"/>
+      <circle cx="44" cy="40" r="22" fill="#38bdf8"/>
+      <polygon points="100,18 128,62 72,62" fill="#4ade80"/>
+      <text x="144" y="46" fill="#ffffff" font-size="16" font-family="sans-serif">SVG OK</text>
+    </svg>
+  </div>
+  <p><a href="index.html" style="color:#38bdf8;">&larr; Назад к тестам</a></p>
+</body>
+</html>

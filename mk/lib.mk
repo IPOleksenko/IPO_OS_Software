@@ -17,6 +17,7 @@ USER_LIBC_OBJS := \
 	$(LIB_BUILD_DIR)/libc/stdlib.o \
 	$(LIB_BUILD_DIR)/libc/stdio.o \
 	$(LIB_BUILD_DIR)/libc/sys.o \
+	$(LIB_BUILD_DIR)/libc/atomic64.o \
 	$(LIB_BUILD_DIR)/libc/init.o \
 	$(LIB_BUILD_DIR)/libc/tls_pthread.o \
 	$(LIB_BUILD_DIR)/libc/setjmp.o \
@@ -69,7 +70,7 @@ $(LIB_BUILD_DIR)/libc/setjmp.o: $(LIB_DIR)/libc/setjmp.s
 
 $(LIB_BUILD_DIR)/libc/%.o: $(LIB_DIR)/libc/%.c
 	@mkdir -p $(dir $@)
-	$(CC) -c $< -o $@ -m32 -O2 -msse2 -mfpmath=sse -fno-strict-aliasing -std=gnu11 -ffreestanding -fno-builtin -fno-pic -fno-pie -MMD -MP -I$(INCLUDE_DIR)
+	$(CC) -c $< -o $@ -m32 -march=i486 -mtune=generic -mno-sse -mno-mmx -O2 -fno-strict-aliasing -std=gnu11 -ffreestanding -fno-builtin -fno-pic -fno-pie -MMD -MP -I$(INCLUDE_DIR)
 
 $(LIB_BUILD_DIR)/libc/%.o: $(LIB_DIR)/libc/%.S
 	@mkdir -p $(dir $@)
@@ -77,11 +78,11 @@ $(LIB_BUILD_DIR)/libc/%.o: $(LIB_DIR)/libc/%.S
 
 $(LIB_BUILD_DIR)/libc/cxx.o: $(LIB_DIR)/libc/cxx.cpp
 	@mkdir -p $(dir $@)
-	$(CXX) -c $< -o $@ -m32 -O2 -msse2 -mfpmath=sse -fno-strict-aliasing -nostdinc -I$(INCLUDE_DIR) -I$(INCLUDE_DIR)/c++ -ffreestanding -fno-builtin -frtti -fexceptions -fno-pic -fno-pie -MMD -MP
+	$(CXX) -c $< -o $@ -m32 -march=i486 -mtune=generic -mno-sse -mno-mmx -O2 -fno-strict-aliasing -nostdinc -I$(INCLUDE_DIR) -I$(INCLUDE_DIR)/c++ -ffreestanding -fno-builtin -frtti -fexceptions -fno-pic -fno-pie -MMD -MP
 
 $(LIB_BUILD_DIR)/libc/cxx_rtti_eh.o: $(LIB_DIR)/libc/cxx_rtti_eh.cpp
 	@mkdir -p $(dir $@)
-	$(CXX) -c $< -o $@ -m32 -O2 -msse2 -mfpmath=sse -fno-strict-aliasing -nostdinc -I$(INCLUDE_DIR) -I$(INCLUDE_DIR)/c++ -ffreestanding -fno-builtin -frtti -fexceptions -fno-pic -fno-pie -MMD -MP
+	$(CXX) -c $< -o $@ -m32 -march=i486 -mtune=generic -mno-sse -mno-mmx -O2 -fno-strict-aliasing -nostdinc -I$(INCLUDE_DIR) -I$(INCLUDE_DIR)/c++ -ffreestanding -fno-builtin -frtti -fexceptions -fno-pic -fno-pie -MMD -MP
 
 $(USER_LIBC_A): $(USER_LIBC_OBJS)
 	@mkdir -p $(dir $@)
@@ -98,9 +99,17 @@ $(USER_LIBCXX_A): $(USER_LIBCXX_OBJS)
 	rm -f $@
 	$(AR) rcs $@ $^
 
+$(LIB_BUILD_DIR)/app_api/gfx3d.o: $(LIB_DIR)/gfx3d.c
+	@mkdir -p $(dir $@)
+	$(CC) -c $< -o $@ -m32 -march=pentium4 -msse2 -mfpmath=sse -mstackrealign -O2 -fno-strict-aliasing -std=gnu11 -ffreestanding -fno-builtin -fno-pic -fno-pie -MMD -MP -I$(INCLUDE_DIR)
+
+$(LIB_BUILD_DIR)/app_api/color.o: $(LIB_DIR)/color.c
+	@mkdir -p $(dir $@)
+	$(CC) -c $< -o $@ -m32 -march=pentium4 -msse2 -mfpmath=sse -mstackrealign -O2 -fno-strict-aliasing -std=gnu11 -ffreestanding -fno-builtin -fno-pic -fno-pie -MMD -MP -I$(INCLUDE_DIR)
+
 $(LIB_BUILD_DIR)/app_api/%.o: $(LIB_DIR)/%.c
 	@mkdir -p $(dir $@)
-	$(CC) -c $< -o $@ -m32 -O2 -msse2 -mfpmath=sse -fno-strict-aliasing -std=gnu11 -ffreestanding -fno-builtin -fno-pic -fno-pie -MMD -MP -I$(INCLUDE_DIR)
+	$(CC) -c $< -o $@ -m32 -march=i486 -mtune=generic -mno-sse -mno-mmx -O2 -fno-strict-aliasing -std=gnu11 -ffreestanding -fno-builtin -fno-pic -fno-pie -MMD -MP -I$(INCLUDE_DIR)
 
 -include $(USER_LIBC_OBJS:.o=.d) $(USER_LIBCXX_OBJS:.o=.d) $(USER_APP_API_OBJS:.o=.d)
 

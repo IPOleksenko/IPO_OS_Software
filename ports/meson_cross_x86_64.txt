@@ -1,0 +1,23 @@
+[binaries]
+c = '/home/ipoleksenko/Project/IPO_OS_Software/toolchain_x86_64/bin/x86_64-linux-gcc'
+cpp = '/home/ipoleksenko/Project/IPO_OS_Software/toolchain_x86_64/bin/x86_64-linux-g++'
+ar = '/home/ipoleksenko/Project/IPO_OS_Software/toolchain_x86_64/bin/x86_64-linux-ar'
+strip = '/home/ipoleksenko/Project/IPO_OS_Software/toolchain_x86_64/bin/x86_64-linux-strip'
+ranlib = '/home/ipoleksenko/Project/IPO_OS_Software/toolchain_x86_64/bin/x86_64-linux-ranlib'
+pkg-config = '/usr/bin/pkg-config'
+wayland-scanner = '/home/ipoleksenko/.local/bin/wayland-scanner'
+
+[properties]
+needs_exe_wrapper = true
+
+[built-in options]
+c_args = ['-O2', '-I/home/ipoleksenko/Project/IPO_OS_Software/ports/sysroot/usr/include']
+cpp_args = ['-O2', '-I/home/ipoleksenko/Project/IPO_OS_Software/ports/sysroot/usr/include']
+c_link_args = ['-L/home/ipoleksenko/Project/IPO_OS_Software/ports/sysroot/usr/lib', '-Wl,-rpath-link,/home/ipoleksenko/Project/IPO_OS_Software/ports/sysroot/usr/lib']
+cpp_link_args = ['-L/home/ipoleksenko/Project/IPO_OS_Software/ports/sysroot/usr/lib', '-Wl,-rpath-link,/home/ipoleksenko/Project/IPO_OS_Software/ports/sysroot/usr/lib']
+
+[host_machine]
+system = 'linux'
+cpu_family = 'x86_64'
+cpu = 'x86_64'
+endian = 'little'

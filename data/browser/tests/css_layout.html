@@ -1,0 +1,53 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<title>CSS3 Layout Test</title>
+<style>
+  :root { --accent: #38bdf8; --card-bg: #1e293b; }
+  * { box-sizing: border-box; }
+  body { margin: 0; padding: 24px; font-family: sans-serif; background: #0f172a; color: #e2e8f0; }
+  h1 { color: var(--accent); margin-top: 0; }
+  .flex-row {
+    display: flex; gap: 12px; justify-content: space-between; align-items: center;
+    padding: 14px; background: var(--card-bg); border-radius: 10px; margin-bottom: 18px;
+  }
+  .flex-item {
+    flex: 1; padding: 12px; border-radius: 8px; text-align: center;
+    background: linear-gradient(135deg, #2563eb, #7c3aed);
+    box-shadow: 0 4px 12px rgba(0,0,0,0.4);
+  }
+  .grid-box {
+    display: grid; grid-template-columns: 1fr 2fr 1fr; gap: 12px; margin-bottom: 18px;
+  }
+  .gcell {
+    background: #1e293b; border: 1px solid #334155; padding: 12px; border-radius: 8px;
+    width: calc(100% - 0px);
+  }
+  table { width: 100%; border-collapse: collapse; background: #1e293b; }
+  th, td { border: 1px solid #475569; padding: 8px 12px; text-align: left; }
+  th { background: #334155; color: #93c5fd; }
+  @media (min-width: 600px) { .mq-badge { color: #4ade80; font-weight: bold; } }
+</style>
+</head>
+<body>
+  <h1>CSS3 Flexbox, Grid, Tables &amp; Gradients</h1>
+  <p class="mq-badge">@media (min-width: 600px) ACTIVE</p>
+  <div class="flex-row">
+    <div class="flex-item">Flex 1</div>
+    <div class="flex-item">Flex 2</div>
+    <div class="flex-item">Flex 3</div>
+  </div>
+  <div class="grid-box">
+    <div class="gcell">Grid 1fr</div>
+    <div class="gcell">Grid 2fr (wide center column)</div>
+    <div class="gcell">Grid 1fr</div>
+  </div>
+  <table>
+    <tr><th>Feature</th><th>Status</th><th>Notes</th></tr>
+    <tr><td>CSS Variables + calc()</td><td>PASS</td><td>--accent + calc(100%)</td></tr>
+    <tr><td colspan="2">Table colspan="2" spanning cell</td><td>Border collapse</td></tr>
+  </table>
+  <p><a href="index.html" style="color:#38bdf8;">&larr; Назад к тестам</a></p>
+</body>
+</html>

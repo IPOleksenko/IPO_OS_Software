@@ -56,7 +56,7 @@ class DiskError(Exception):
 
 
 class DiskImage:
-    def __init__(self, path, start_lba=2048, require_format=False):
+    def __init__(self, path, start_lba=4096, require_format=False):
         if not os.path.exists(path):
             raise DiskError(f"image not found: {path}")
         self.path = path
@@ -487,22 +487,27 @@ class DiskImage:
     def allocate_block(self):
         total = self.sb['fs_size_blocks'] - self.sb['data_blocks_start']
         num_bitmap_blocks = (total + BLOCK_SIZE * 8 - 1) // (BLOCK_SIZE * 8)
-        for b in range(num_bitmap_blocks):
-            blk_lba = self.sb['block_bitmap_start'] + b
-            raw = bytearray(self.read_block(blk_lba))
-            words = struct.unpack('<' + ('I' * (BLOCK_SIZE // 4)), raw)
-            for w_idx, w in enumerate(words):
-                if w != 0xFFFFFFFF:
-                    for bit in range(32):
-                        if not (w & (1 << bit)):
-                            bit_idx = (b * BLOCK_SIZE * 8) + (w_idx * 32) + bit
-                            if bit_idx >= total:
-                                return -1
-                            raw[w_idx * 4 + (bit // 8)] |= (1 << (bit % 8))
-                            self.write_block(blk_lba, bytes(raw))
-                            phys = self.sb['data_blocks_start'] + bit_idx
-                            self.write_block(phys, b'\x00' * BLOCK_SIZE)
-                            return phys
+        start_b = getattr(self, '_block_alloc_hint', 0)
+        if start_b >= num_bitmap_blocks:
+            start_b = 0
+        for pass_range in (range(start_b, num_bitmap_blocks), range(0, start_b)):
+            for b in pass_range:
+                blk_lba = self.sb['block_bitmap_start'] + b
+                raw = bytearray(self.read_block(blk_lba))
+                words = struct.unpack('<' + ('I' * (BLOCK_SIZE // 4)), raw)
+                for w_idx, w in enumerate(words):
+                    if w != 0xFFFFFFFF:
+                        for bit in range(32):
+                            if not (w & (1 << bit)):
+                                bit_idx = (b * BLOCK_SIZE * 8) + (w_idx * 32) + bit
+                                if bit_idx >= total:
+                                    return -1
+                                raw[w_idx * 4 + (bit // 8)] |= (1 << (bit % 8))
+                                self.write_block(blk_lba, bytes(raw))
+                                phys = self.sb['data_blocks_start'] + bit_idx
+                                self.write_block(phys, b'\x00' * BLOCK_SIZE)
+                                self._block_alloc_hint = b
+                                return phys
         return -1
 
     # ================= BLOCKS FOR INODE (LINKED EXTENTS) =================
@@ -978,7 +983,7 @@ class DiskImage:
 def main():
     p = argparse.ArgumentParser()
     p.add_argument('-i', '--image', default='build/disks/disk.img')
-    p.add_argument('-s', '--start-lba', type=int, default=2048)
+    p.add_argument('-s', '--start-lba', type=int, default=4096)
     sub = p.add_subparsers(dest='cmd')
     sub.add_parser('format')
     sub.add_parser('ls').add_argument('path', nargs='?', default='/')

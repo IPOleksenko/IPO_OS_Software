@@ -5,7 +5,7 @@
 DRIVERS_DIR       := $(PROJECT_ROOT)/drivers
 DRIVERS_BUILD_DIR := $(BUILD)/drivers
 
-KMD_CFLAGS := -m32 -O2 -fno-strict-aliasing -fno-omit-frame-pointer \
+KMD_CFLAGS := -m32 -march=i486 -mtune=generic -O2 -fno-strict-aliasing -fno-omit-frame-pointer \
 	-ffreestanding -fno-pic -fno-pie -fno-builtin -nostdlib -nostartfiles \
 	-fno-asynchronous-unwind-tables -fno-unwind-tables \
 	-mno-sse -mno-sse2 -mno-mmx \
@@ -13,7 +13,7 @@ KMD_CFLAGS := -m32 -O2 -fno-strict-aliasing -fno-omit-frame-pointer \
 
 KMD_LD_FLAGS := -m elf_i386 -T $(DRIVERS_DIR)/kmd.ld --unresolved-symbols=ignore-all --emit-relocs --no-warn-rwx-segments
 
-KSYMS_FILE := $(wildcard $(PROJECT_ROOT)/../IPO_OS/build/kernel/kernel_syms_autogen.c)
+KSYMS_FILE := $(wildcard $(DRIVERS_DIR)/kernel_syms_autogen.c)
 KMD_KSYMS_ARG := $(if $(KSYMS_FILE),--ksyms $(KSYMS_FILE),)
 
 KMD_CRT_O := $(DRIVERS_BUILD_DIR)/kmd_crt.o
@@ -26,7 +26,8 @@ DRIVERS_TARGETS := \
 	$(DRIVERS_BUILD_DIR)/touchpad \
 	$(DRIVERS_BUILD_DIR)/gamepad \
 	$(DRIVERS_BUILD_DIR)/rtl8139 \
-	$(DRIVERS_BUILD_DIR)/custom_proto
+	$(DRIVERS_BUILD_DIR)/custom_proto \
+	$(DRIVERS_BUILD_DIR)/posix
 
 NET_DRV_SRCS := $(wildcard $(DRIVERS_DIR)/net/src/*.c)
 NET_DRV_OBJS := $(patsubst $(DRIVERS_DIR)/net/src/%.c,$(DRIVERS_BUILD_DIR)/net/%.o,$(NET_DRV_SRCS))
@@ -65,7 +66,7 @@ $(DRIVERS_BUILD_DIR)/$(1).pass1.elf: $(KMD_CRT_O) $(DRIVERS_BUILD_DIR)/$(1).o $(
 	@mkdir -p $$(dir $$@)
 	$(LD) $(KMD_LD_FLAGS) $(KMD_CRT_O) $(DRIVERS_BUILD_DIR)/$(1).o $(KMD_STUB_O) -o $$@
 
-$(DRIVERS_BUILD_DIR)/$(1).relocs.s: $(DRIVERS_BUILD_DIR)/$(1).pass1.elf $(TOOLS_DIR)/build_kmd.py
+$(DRIVERS_BUILD_DIR)/$(1).relocs.s: $(DRIVERS_BUILD_DIR)/$(1).pass1.elf $(TOOLS_DIR)/build_kmd.py $(KSYMS_FILE)
 	$(PYTHON) $(TOOLS_DIR)/build_kmd.py $$< --emit-self-relocs-s $$@ --name $(1) --author "IPO_OS" --description $(2) $(KMD_KSYMS_ARG)
 
 $(DRIVERS_BUILD_DIR)/$(1).relocs.o: $(DRIVERS_BUILD_DIR)/$(1).relocs.s
@@ -74,7 +75,7 @@ $(DRIVERS_BUILD_DIR)/$(1).relocs.o: $(DRIVERS_BUILD_DIR)/$(1).relocs.s
 $(DRIVERS_BUILD_DIR)/$(1).pass2.elf: $(KMD_CRT_O) $(DRIVERS_BUILD_DIR)/$(1).o $(DRIVERS_BUILD_DIR)/$(1).relocs.o $(DRIVERS_DIR)/kmd.ld
 	$(LD) $(KMD_LD_FLAGS) $(KMD_CRT_O) $(DRIVERS_BUILD_DIR)/$(1).o $(DRIVERS_BUILD_DIR)/$(1).relocs.o -o $$@
 
-$(DRIVERS_BUILD_DIR)/$(1).kmd: $(DRIVERS_BUILD_DIR)/$(1).pass2.elf $(TOOLS_DIR)/build_kmd.py
+$(DRIVERS_BUILD_DIR)/$(1).kmd: $(DRIVERS_BUILD_DIR)/$(1).pass2.elf $(TOOLS_DIR)/build_kmd.py $(KSYMS_FILE)
 	$(PYTHON) $(TOOLS_DIR)/build_kmd.py $$< -o $$@ $(KMD_KSYMS_ARG)
 
 $(DRIVERS_BUILD_DIR)/$(1).payload.S: $(DRIVERS_BUILD_DIR)/$(1).kmd
@@ -103,7 +104,7 @@ $(DRIVERS_BUILD_DIR)/rtl8139.pass1.elf: $(KMD_CRT_O) $(NET_DRV_OBJS) $(KMD_STUB_
 	@mkdir -p $(dir $@)
 	$(LD) $(KMD_LD_FLAGS) $(KMD_CRT_O) $(NET_DRV_OBJS) $(KMD_STUB_O) -o $@
 
-$(DRIVERS_BUILD_DIR)/rtl8139.relocs.s: $(DRIVERS_BUILD_DIR)/rtl8139.pass1.elf $(TOOLS_DIR)/build_kmd.py
+$(DRIVERS_BUILD_DIR)/rtl8139.relocs.s: $(DRIVERS_BUILD_DIR)/rtl8139.pass1.elf $(TOOLS_DIR)/build_kmd.py $(KSYMS_FILE)
 	$(PYTHON) $(TOOLS_DIR)/build_kmd.py $< --emit-self-relocs-s $@ --name rtl8139 --author "IPO_OS_Software" --description "Realtek RTL8139 PCI NIC + Modular Network Stack" $(KMD_KSYMS_ARG)
 
 $(DRIVERS_BUILD_DIR)/rtl8139.relocs.o: $(DRIVERS_BUILD_DIR)/rtl8139.relocs.s
@@ -113,7 +114,7 @@ $(DRIVERS_BUILD_DIR)/rtl8139.pass2.elf: $(KMD_CRT_O) $(NET_DRV_OBJS) $(DRIVERS_B
 	@mkdir -p $(dir $@)
 	$(LD) $(KMD_LD_FLAGS) $(KMD_CRT_O) $(NET_DRV_OBJS) $(DRIVERS_BUILD_DIR)/rtl8139.relocs.o -o $@
 
-$(DRIVERS_BUILD_DIR)/rtl8139.kmd: $(DRIVERS_BUILD_DIR)/rtl8139.pass2.elf $(TOOLS_DIR)/build_kmd.py
+$(DRIVERS_BUILD_DIR)/rtl8139.kmd: $(DRIVERS_BUILD_DIR)/rtl8139.pass2.elf $(TOOLS_DIR)/build_kmd.py $(KSYMS_FILE)
 	$(PYTHON) $(TOOLS_DIR)/build_kmd.py $< -o $@ $(KMD_KSYMS_ARG)
 
 $(DRIVERS_BUILD_DIR)/rtl8139.payload.S: $(DRIVERS_BUILD_DIR)/rtl8139.kmd
@@ -124,6 +125,44 @@ $(DRIVERS_BUILD_DIR)/rtl8139.payload.o: $(DRIVERS_BUILD_DIR)/rtl8139.payload.S $
 
 $(DRIVERS_BUILD_DIR)/rtl8139: $(DRV_APP_ENTRY_O) $(DRV_APP_STUB_O) $(DRIVERS_BUILD_DIR)/rtl8139.payload.o $(DRIVERS_DIR)/driver_app.ld
 	$(LD) -m elf_i386 -T $(DRIVERS_DIR)/driver_app.ld --no-warn-rwx-segments $(DRV_APP_ENTRY_O) $(DRV_APP_STUB_O) $(DRIVERS_BUILD_DIR)/rtl8139.payload.o -o $@.elf
+	$(OBJCOPY) --set-section-flags .bss=alloc,load,contents -j .text -j .rodata -j .data -j .bss -O binary $@.elf $@
+	@rm -f $@.elf
+	@SIZE=$$(stat -c%s "$@" 2>/dev/null || stat -f%z "$@" 2>/dev/null); \
+	echo "[drivers] ✓ Created executable driver app: $@ ($$SIZE bytes)"
+
+$(DRIVERS_BUILD_DIR)/posix.o: $(DRIVERS_DIR)/posix.c $(DRIVERS_DIR)/kmd_api.h
+	@mkdir -p $(dir $@)
+	$(CC) $(KMD_CFLAGS) -I$(PROJECT_ROOT)/include -c $< -o $@
+
+$(DRIVERS_BUILD_DIR)/posix_asm.o: $(DRIVERS_DIR)/posix_asm.asm
+	@mkdir -p $(dir $@)
+	nasm -f elf32 $< -o $@
+
+$(DRIVERS_BUILD_DIR)/posix.pass1.elf: $(KMD_CRT_O) $(DRIVERS_BUILD_DIR)/posix.o $(DRIVERS_BUILD_DIR)/posix_asm.o $(KMD_STUB_O) $(DRIVERS_DIR)/kmd.ld
+	@mkdir -p $(dir $@)
+	$(LD) $(KMD_LD_FLAGS) $(KMD_CRT_O) $(DRIVERS_BUILD_DIR)/posix.o $(DRIVERS_BUILD_DIR)/posix_asm.o $(KMD_STUB_O) -o $@
+
+$(DRIVERS_BUILD_DIR)/posix.relocs.s: $(DRIVERS_BUILD_DIR)/posix.pass1.elf $(TOOLS_DIR)/build_kmd.py $(KSYMS_FILE)
+	$(PYTHON) $(TOOLS_DIR)/build_kmd.py $< --emit-self-relocs-s $@ --name posix --author "IPO_OS" --description "64-bit POSIX Compatibility Layer Driver" $(KMD_KSYMS_ARG)
+
+$(DRIVERS_BUILD_DIR)/posix.relocs.o: $(DRIVERS_BUILD_DIR)/posix.relocs.s
+	$(CC) -m32 -c $< -o $@
+
+$(DRIVERS_BUILD_DIR)/posix.pass2.elf: $(KMD_CRT_O) $(DRIVERS_BUILD_DIR)/posix.o $(DRIVERS_BUILD_DIR)/posix_asm.o $(DRIVERS_BUILD_DIR)/posix.relocs.o $(DRIVERS_DIR)/kmd.ld
+	@mkdir -p $(dir $@)
+	$(LD) $(KMD_LD_FLAGS) $(KMD_CRT_O) $(DRIVERS_BUILD_DIR)/posix.o $(DRIVERS_BUILD_DIR)/posix_asm.o $(DRIVERS_BUILD_DIR)/posix.relocs.o -o $@
+
+$(DRIVERS_BUILD_DIR)/posix.kmd: $(DRIVERS_BUILD_DIR)/posix.pass2.elf $(TOOLS_DIR)/build_kmd.py $(KSYMS_FILE)
+	$(PYTHON) $(TOOLS_DIR)/build_kmd.py $< -o $@ $(KMD_KSYMS_ARG)
+
+$(DRIVERS_BUILD_DIR)/posix.payload.S: $(DRIVERS_BUILD_DIR)/posix.kmd
+	@printf '.section .rodata\n.global kmd_driver_name\n.global kmd_payload_start\n.global kmd_payload_end\nkmd_driver_name:\n    .asciz "posix"\n.balign 4\nkmd_payload_start:\n    .incbin "posix.kmd"\nkmd_payload_end:\n' > $@
+
+$(DRIVERS_BUILD_DIR)/posix.payload.o: $(DRIVERS_BUILD_DIR)/posix.payload.S $(DRIVERS_BUILD_DIR)/posix.kmd
+	$(CC) -m32 -fno-pic -fno-pie -I$(DRIVERS_BUILD_DIR) -c $< -o $@
+
+$(DRIVERS_BUILD_DIR)/posix: $(DRV_APP_ENTRY_O) $(DRV_APP_STUB_O) $(DRIVERS_BUILD_DIR)/posix.payload.o $(DRIVERS_DIR)/driver_app.ld
+	$(LD) -m elf_i386 -T $(DRIVERS_DIR)/driver_app.ld --no-warn-rwx-segments $(DRV_APP_ENTRY_O) $(DRV_APP_STUB_O) $(DRIVERS_BUILD_DIR)/posix.payload.o -o $@.elf
 	$(OBJCOPY) --set-section-flags .bss=alloc,load,contents -j .text -j .rodata -j .data -j .bss -O binary $@.elf $@
 	@rm -f $@.elf
 	@SIZE=$$(stat -c%s "$@" 2>/dev/null || stat -f%z "$@" 2>/dev/null); \

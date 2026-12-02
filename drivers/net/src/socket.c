@@ -91,7 +91,9 @@ int socket(int domain, int type, int protocol) {
     if (domain != AF_INET && domain != AF_UNSPEC) {
         return -1;
     }
-    if (type != SOCK_STREAM) {
+    bool nonblock = (type & SOCK_NONBLOCK) != 0;
+    int base_type = type & ~SOCK_NONBLOCK;
+    if (base_type != SOCK_STREAM) {
         return -1;
     }
 
@@ -99,11 +101,12 @@ int socket(int domain, int type, int protocol) {
     if (!s) return -1;
 
     s->domain = domain;
-    s->type = type;
+    s->type = base_type;
     s->protocol = protocol ? protocol : IPPROTO_TCP;
     s->bound_ip = IP4_ADDR_ANY;
     s->bound_port = 0;
     s->is_listening = false;
+    s->nonblock = nonblock;
     s->tcb = NULL;
 
     return s->fd;
@@ -243,6 +246,16 @@ int connect(int sockfd, const struct sockaddr *addr, socklen_t addrlen) {
     if (!s || !addr || addrlen < sizeof(struct sockaddr_in)) {
         return -1;
     }
+    if (s->nonblock && s->tcb) {
+        net_poll();
+        if (s->tcb->state == TCP_STATE_ESTABLISHED) {
+            return 0;
+        }
+        if (s->tcb->state == TCP_STATE_CLOSED) {
+            return -111; /* -ECONNREFUSED / failed */
+        }
+        return -114; /* -EALREADY / still connecting */
+    }
     if (s->tcb && s->tcb->state != TCP_STATE_CLOSED) {
         return -1;
     }
@@ -263,6 +276,14 @@ int connect(int sockfd, const struct sockaddr *addr, socklen_t addrlen) {
 
     int res = tcp_active_open(s->tcb, remote_ip, remote_port, hw_mss, 1000u, 8000u, 5u, 2000u);
     if (res < 0) return -1;
+
+    if (s->nonblock) {
+        net_poll();
+        if (s->tcb->state == TCP_STATE_ESTABLISHED) {
+            return 0;
+        }
+        return -115; /* -EINPROGRESS */
+    }
 
     /* Wait for handshake to complete (timeout: 5 seconds) */
     uint32_t start = timer_millis();
@@ -334,13 +355,13 @@ ssize_t send(int sockfd, const void *buf, size_t len, int flags) {
         uint32_t wait_start = timer_millis();
         uint16_t cur_mss = s->tcb->mss ? s->tcb->mss : rtl8139_get_hw_mss();
         size_t max_tx_cap = s->tcb->max_tx_buf ? s->tcb->max_tx_buf : (rtl8139_get_hw_rx_ring_size() * 2u);
-        uint32_t wnd = s->tcb->snd_wnd ? s->tcb->snd_wnd : cur_mss;
-        if ((flags & 0x40 /* MSG_DONTWAIT */) &&
-            ((s->tcb->tx_buf.size >= max_tx_cap) || ((s->tcb->snd_nxt - s->tcb->snd_una) >= wnd))) {
+        uint32_t wnd = s->tcb->snd_wnd;
+        bool nb = ((flags & 0x40 /* MSG_DONTWAIT */) != 0) || s->nonblock;
+        if (nb && ((s->tcb->tx_buf.size >= max_tx_cap) || wnd == 0u || ((s->tcb->snd_nxt - s->tcb->snd_una) >= wnd))) {
             return (total_sent > 0) ? (ssize_t)total_sent : -1;
         }
 
-        while ((s->tcb->tx_buf.size >= max_tx_cap) || ((s->tcb->snd_nxt - s->tcb->snd_una) >= wnd)) {
+        while ((s->tcb->tx_buf.size >= max_tx_cap) || wnd == 0u || ((s->tcb->snd_nxt - s->tcb->snd_una) >= wnd)) {
             if (s->tcb->state != TCP_STATE_ESTABLISHED && s->tcb->state != TCP_STATE_CLOSE_WAIT) {
                 return (total_sent > 0) ? (ssize_t)total_sent : -1;
             }
@@ -348,7 +369,7 @@ ssize_t send(int sockfd, const void *buf, size_t len, int flags) {
                 return (total_sent > 0) ? (ssize_t)total_sent : -1;
             }
             net_poll();
-            wnd = s->tcb->snd_wnd ? s->tcb->snd_wnd : cur_mss;
+            wnd = s->tcb->snd_wnd;
             net_lock_yield_sleep();
             s = get_socket(sockfd);
             if (!s || !s->tcb) {
@@ -423,7 +444,7 @@ ssize_t recv(int sockfd, void *buf, size_t len, int flags) {
     }
 
     /* If non-blocking requested and no data available */
-    if (flags & 0x40 /* MSG_DONTWAIT */) {
+    if ((flags & 0x40 /* MSG_DONTWAIT */) || s->nonblock) {
         if (s->tcb->state == TCP_STATE_CLOSE_WAIT ||
             s->tcb->state == TCP_STATE_CLOSED ||
             s->tcb->state == TCP_STATE_TIME_WAIT) {

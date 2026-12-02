@@ -71,7 +71,6 @@ Additional options:
 
 ```bash
 ./load_to_disk.sh --help
-./load_to_disk.sh /path/to/new_disk.img --format  # Automatically format the disk if necessary
 ```
 
 ### Method 2: Using Makefile disk targets
@@ -79,9 +78,9 @@ Additional options:
 The disk image path is passed through `DISK=` (or environment variable `DISK` / `IPO_DISK`):
 
 ```bash
-make create-disk DISK=/path/to/disk.img   # Create 512 MiB raw image if absent
-make format-disk DISK=/path/to/disk.img   # Format IPO_FS partition at START_LBA (default: 2048)
-make load-apps DISK=/path/to/disk.img     # Automatically passes --format and loads apps/libs/fonts/headers
+make create-disk DISK=/path/to/disk.img   # Create raw image if absent
+make format-disk DISK=/path/to/disk.img   # Boot IPO_OS to format IPO_FS partition at START_LBA (default: 4096)
+make load-apps DISK=/path/to/disk.img     # Load apps/libs/fonts/headers onto an already OS-formatted disk
 ```
 
 Alternatively, use an environment variable:
@@ -95,8 +94,6 @@ make load-apps
 
 ```bash
 python3 tools/load_applications.py --disk /path/to/disk.img
-# or automatically create/format the disk if it does not exist:
-python3 tools/load_applications.py --disk /path/to/disk.img --format
 ```
 
 ### Method 4: Python API
@@ -106,11 +103,10 @@ The `tools.load_applications` module exports `load_applications_to_disk`:
 ```python
 from tools.load_applications import load_applications_to_disk
 
-# Load applications, toolchain, headers, libraries, and fonts onto the specified disk image
+# Load applications, toolchain, headers, libraries, and fonts onto an OS-formatted disk image
 status = load_applications_to_disk(
     image_path="/path/to/disk.img",
-    start_lba=2048,
-    auto_format=True
+    start_lba=4096
 )
 print(f"Result: {status}")
 ```
@@ -119,14 +115,13 @@ print(f"Result: {status}")
 
 ## 🛠️ Disk Utilities
 
-- **`tools/disk_editor.py`** — CLI editor for the `IPO_FS` filesystem (supports `format`, `ls`, `cat`, `mkdir`, `touch`, `put`, `rm`, 56-bit inodes; defaults: `--image build/disks/disk.img`, `--start-lba 2048`):
+- **`tools/disk_editor.py`** — CLI editor for the `IPO_FS` filesystem (supports `ls`, `cat`, `mkdir`, `touch`, `put`, `rm`, 56-bit inodes; defaults: `--image build/disks/disk.img`, `--start-lba 4096`):
   ```bash
   python3 tools/disk_editor.py --image build/disks/disk.img ls /
   python3 tools/disk_editor.py --image build/disks/disk.img put local_file.txt /dest.txt
   python3 tools/disk_editor.py --image build/disks/disk.img cat /remote.txt > local.txt
   python3 tools/disk_editor.py --image build/disks/disk.img mkdir /mydir
   python3 tools/disk_editor.py --image build/disks/disk.img rm /dest.txt
-  python3 tools/disk_editor.py --image build/disks/disk.img format
   ```
 - **`tools/build_font_db.py`** — Generates `IFNT` binary font databases in `build/fonts/` (`fixed.fnt`, `terminus.fnt`, `bold.fnt`) covering ASCII, Cyrillic, and Chinese Hanzi glyphs (invoked by `make font-databases`).
 - **`tools/format_disk_via_os.py`** — Injects MBR partition 1 (`LBA 2048`) and boots `IPO_OS` (`--os-image IPO_OS.bin` or `--boot`/`--kernel`) in headless `qemu-system-x86_64` to format and mount the `IPO_FS` filesystem on the target disk image (default `--disk build/disks/disk.img`, `--size-mb 128`).

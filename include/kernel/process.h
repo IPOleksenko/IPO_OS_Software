@@ -199,6 +199,11 @@ process_t *process_find_by_pid(uint32_t pid);
 void process_set_current(process_t *proc);
 bool process_is_valid(process_t *proc);
 void process_crash_exit(void);
+int process_kernel_thread_create(process_t *proc, void *(*entry)(void *),
+                                 void *argument, uint32_t *out_tid);
+uint32_t process_kernel_thread_self(void);
+int process_kernel_thread_detach(process_t *proc, uint32_t target_id);
+void __attribute__((noreturn)) process_kernel_thread_exit(void *result);
 
 /* Process isolated heap management (dynamic on-demand, no static limits) */
 bool process_heap_init(process_t *proc);

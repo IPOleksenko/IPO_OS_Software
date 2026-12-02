@@ -1,0 +1,39 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<title>IPO Browser — Test Suite</title>
+<style>
+  * { box-sizing: border-box; }
+  body { margin: 0; padding: 32px; font-family: sans-serif; background: #0f172a; color: #e2e8f0; }
+  h1 { margin: 0 0 8px 0; color: #38bdf8; }
+  p.sub { margin: 0 0 24px 0; color: #94a3b8; }
+  .cards { display: grid; grid-template-columns: repeat(3, 1fr); gap: 16px; max-width: 960px; }
+  a.card {
+    display: block; text-decoration: none; padding: 18px; border-radius: 10px;
+    background: #1e293b; border: 1px solid #334155; color: #f8fafc;
+  }
+  a.card:hover { border-color: #38bdf8; background: #26354d; }
+  .card h2 { margin: 0 0 8px 0; font-size: 17px; color: #93c5fd; }
+  .card p { margin: 0; font-size: 13px; color: #cbd5e1; }
+</style>
+</head>
+<body>
+  <h1>IPO Browser Verification Suite</h1>
+  <p class="sub">Локальные тесты движка без шаблонов: реальный HTML5, CSS3, ES2023, Canvas 2D, SVG и TrueType.</p>
+  <div class="cards">
+    <a class="card" href="css_layout.html">
+      <h2>1. CSS3 Layout &amp; Visuals</h2>
+      <p>Flexbox, CSS Grid, Table colspan/rowspan, градиенты, тени, переменные, calc(), @media.</p>
+    </a>
+    <a class="card" href="js_es2023.html">
+      <h2>2. JavaScript ES2023 &amp; DOM</h2>
+      <p>async/await, Promises, DOM mutation, Event bubbling, Timers, Canvas 2D, fetch().</p>
+    </a>
+    <a class="card" href="media_svg.html">
+      <h2>3. Images, SVG &amp; Fonts</h2>
+      <p>Встроенный SVG, data:image/svg+xml, data:image/png, TrueType кириллица и моноширинный текст.</p>
+    </a>
+  </div>
+</body>
+</html>

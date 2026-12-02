@@ -36,15 +36,37 @@ def safe_put_executable(disk, src_path, dest_path):
     safe_put(disk, src_path, dest_path)
 
 
+def upload_directory_tree(disk, root_dir: Path):
+    if not root_dir.is_dir():
+        return 0
+    count = 0
+    for dirpath, _, filenames in os.walk(root_dir):
+        rel = os.path.relpath(dirpath, root_dir)
+        guest_dir = "/" if rel == "." else "/" + rel.replace(os.sep, "/")
+        parts = [p for p in guest_dir.split("/") if p]
+        cur = ""
+        for p in parts:
+            cur += "/" + p
+            safe_mkdir(disk, cur)
+        for fn in sorted(filenames):
+            src = Path(dirpath) / fn
+            if src.is_file():
+                dst = (guest_dir.rstrip("/") + "/" + fn) if guest_dir != "/" else ("/" + fn)
+                safe_put(disk, src, dst)
+                count += 1
+    return count
+
+
 def load_applications_to_disk(
     image_path: str | Path,
     project_root: Path | None = None,
     apps_dir: Path | None = None,
     toolchain_dir: Path | None = None,
     fonts_dir: Path | None = None,
-    start_lba: int = 2048,
+    start_lba: int = 4096,
     dry_run: bool = False,
     auto_format: bool = False,
+    with_firefox: bool | None = None,
 ) -> int:
     """
     Populates the specified disk image with applications, libraries, headers, and assets.
@@ -54,7 +76,7 @@ def load_applications_to_disk(
     :param apps_dir: Directory containing compiled application .bin binaries.
     :param toolchain_dir: Directory containing compiled in-OS toolchain .elf binaries.
     :param fonts_dir: Directory containing .fnt font files.
-    :param start_lba: Starting LBA sector of the IPO_FS partition (default: 2048).
+    :param start_lba: Starting LBA sector of the IPO_FS partition (default: 4096).
     :param dry_run: If True, simulate actions without writing.
     :param auto_format: If True, formats unformatted disk images automatically.
     :return: 0 on success, non-zero on error.
@@ -70,17 +92,18 @@ def load_applications_to_disk(
 
     if not image.exists():
         if dry_run:
-            print(f"[Dry Run] Note: Target disk {image} does not exist yet (would be created/loaded).")
-        elif auto_format:
-            print(f"Notice: Disk image {image} does not exist, creating 512MB image...")
-            image.parent.mkdir(parents=True, exist_ok=True)
-            with open(image, "wb") as f:
-                f.truncate(512 * 1024 * 1024)
+            print(f"[Dry Run] Note: Target disk {image} does not exist yet (would be loaded).")
         else:
             raise FileNotFoundError(
                 f"Disk image '{image}' does not exist. "
-                f"Specify a valid disk file path via --disk <path> or create one with 'make disk'."
+                f"Create and boot it in IPO_OS (or run 'make format-disk DISK={image}') so IPO_OS formats IPO_FS on startup."
             )
+
+    if auto_format:
+        raise RuntimeError(
+            "External IPO_FS formatting (--format) is disabled: IPO_FS must be formatted when booting IPO_OS "
+            "(run 'make format-disk DISK=...' or boot IPO_OS on the disk first)."
+        )
 
     # Resolve directories
     if apps_dir is None:
@@ -108,19 +131,15 @@ def load_applications_to_disk(
         print("[Dry Run] Would load fonts from:", fonts_dir)
         return 0
 
-    # Open filesystem
+    # Open existing OS-formatted filesystem (never format externally)
     try:
         disk = DiskImage(str(image), start_lba=start_lba, require_format=False)
     except DiskError as e:
-        if auto_format:
-            print(f"Notice: Filesystem on {image} is unformatted ({e}). Formatting with IPO_FS...")
-            disk = DiskImage(str(image), start_lba=start_lba, require_format=True)
-            disk.format_disk()
-        else:
-            raise RuntimeError(
-                f"Filesystem on {image} is not mounted/formatted ({e}). "
-                f"Pass --format to auto-format, or format via disk_editor.py format."
-            )
+        raise RuntimeError(
+            f"Filesystem on {image} is not mounted/formatted ({e}). "
+            f"External formatting is disabled; boot IPO_OS on this disk (or run 'make format-disk DISK={image}') "
+            f"so IPO_OS formats IPO_FS on startup."
+        )
 
     # Mandatory OS system directories
     safe_mkdir(disk, "/applications")
@@ -272,6 +291,32 @@ def load_applications_to_disk(
 
         safe_mkdir(disk, "/lib/python")
 
+    # Remove deprecated custom browser binary if present
+    try:
+        disk.rm("/applications/browser")
+    except Exception:
+        pass
+
+    # 6. Upload Firefox (x86_64 ELF64) + Alpine/GTK3/Wayland sysroot when present and disk has enough space (or --with-firefox)
+    ports_dir = project_root / "ports"
+    ff_rootfs = ports_dir / "ff_rootfs"
+    base_rootfs = ports_dir / "rootfs"
+    have_ff_stage = (ff_rootfs / "applications" / "ff" / "firefox").is_file()
+    disk_bytes = image.stat().st_size if image.exists() else 0
+    should_stage_ff = have_ff_stage and (
+        with_firefox is True or (with_firefox is None and disk_bytes >= 384 * 1024 * 1024)
+    )
+    if should_stage_ff:
+        print("Uploading Firefox (ports/rootfs + ports/ff_rootfs)...")
+        n_base = upload_directory_tree(disk, base_rootfs)
+        n_ff = upload_directory_tree(disk, ff_rootfs)
+        print(f"Uploaded Firefox runtime ({n_base} sysroot files, {n_ff} Firefox files).")
+    elif have_ff_stage and with_firefox is None:
+        print(
+            f"Note: Skipping Firefox rootfs (~300MB) because {image.name} is < 384MB; "
+            "use DISK_SIZE_MB=2048 (or >= 512MB) or --with-firefox to bundle /applications/ff."
+        )
+
     disk.close()
     print(f"✓ Successfully populated IPO_OS filesystem image: {image}")
     return 0
@@ -309,8 +354,8 @@ def main():
     parser.add_argument(
         "--start-lba",
         type=int,
-        default=2048,
-        help="Starting LBA of IPO_FS partition (default: 2048).",
+        default=4096,
+        help="Starting LBA of IPO_FS partition (default: 4096).",
     )
     parser.add_argument(
         "--apps-dir",
@@ -334,12 +379,24 @@ def main():
         "--format",
         action="store_true",
         dest="auto_format",
-        help="Automatically format the disk with IPO_FS if it is not already formatted.",
+        help="Disabled: external formatting is not allowed; format on IPO_OS startup instead.",
     )
     parser.add_argument(
         "--dry-run",
         action="store_true",
         help="Show what would be copied without modifying the disk image.",
+    )
+    parser.add_argument(
+        "--with-firefox",
+        action="store_true",
+        default=None,
+        help="Force-include ports/rootfs and ports/ff_rootfs (Firefox 128.5.0esr) on the disk image.",
+    )
+    parser.add_argument(
+        "--no-firefox",
+        action="store_false",
+        dest="with_firefox",
+        help="Skip ports/rootfs and ports/ff_rootfs even on >= 1GB disk images.",
     )
     args = parser.parse_args()
 
@@ -387,6 +444,7 @@ def main():
             start_lba=args.start_lba,
             dry_run=args.dry_run,
             auto_format=args.auto_format,
+            with_firefox=args.with_firefox,
         )
     except Exception as e:
         print(f"Error: {e}", file=sys.stderr)

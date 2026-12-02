@@ -11,9 +11,10 @@
 #define AF_INET   2
 #define PF_INET   AF_INET
 
-#define SOCK_STREAM 1
-#define SOCK_DGRAM  2
-#define SOCK_RAW    3
+#define SOCK_STREAM   1
+#define SOCK_DGRAM    2
+#define SOCK_RAW      3
+#define SOCK_NONBLOCK 0x800
 
 #define IPPROTO_IP  0
 #define IPPROTO_TCP 6
@@ -53,6 +54,7 @@ typedef struct socket {
     int          protocol;
     bool         in_use;
     bool         is_listening;
+    bool         nonblock;
     int          backlog_limit;
 
     tcp_tcb_t   *tcb;

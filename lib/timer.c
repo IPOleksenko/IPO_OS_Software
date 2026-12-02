@@ -16,6 +16,10 @@ uint32_t timer_millis(void) {
     return (uint32_t)ipo_syscall(IPO_SYSCALL_MILLIS, 0u, NULL);
 }
 
+uint64_t timer_nanos(void) {
+    return ipo_nanos();
+}
+
 uint32_t timer_seconds(void) {
     return (uint32_t)ipo_syscall(IPO_SYSCALL_TIME, 0u, NULL);
 }
@@ -23,6 +27,10 @@ uint32_t timer_seconds(void) {
 uint32_t timer_elapsed_ms(uint32_t start_ms) {
     uint32_t args[1] = { start_ms };
     return (uint32_t)ipo_syscall(IPO_SYSCALL_ELAPSED_MS, 1u, args);
+}
+
+uint64_t timer_elapsed_ns(uint64_t start_ns) {
+    return ipo_elapsed_ns(start_ns);
 }
 
 int timer_after(uint32_t start_ms, uint32_t delay_ms) {

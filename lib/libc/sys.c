@@ -704,7 +704,7 @@ int truncate(const char *path, off_t length) {
     if (length == (off_t)st.st_size) {
         return 0;
     }
-    if (ipo_truncate64(path, (uint64_t)length) < 0) {
+    if (ipo_truncate(path, (uint64_t)length) < 0) {
         errno = EIO;
         return -1;
     }
@@ -720,7 +720,7 @@ int ftruncate64(int fd, off_t length) {
     if (kfd < 0) {
         return -1;
     }
-    if (ipo_ftruncate64(kfd, (uint64_t)length) < 0) {
+    if (ipo_ftruncate(kfd, (uint64_t)length) < 0) {
         errno = EIO;
         return -1;
     }

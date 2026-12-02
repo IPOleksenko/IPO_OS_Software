@@ -21,9 +21,10 @@
 #define INFINITY   (__builtin_inff())
 #define NAN        (__builtin_nanf(""))
 
-#define isnan(x)   __builtin_isnan(x)
-#define isinf(x)   __builtin_isinf(x)
+#define isnan(x)    __builtin_isnan(x)
+#define isinf(x)    __builtin_isinf(x)
 #define isfinite(x) __builtin_isfinite(x)
+#define signbit(x)  __builtin_signbit(x)
 
 #ifdef __cplusplus
 extern "C" {
@@ -79,6 +80,40 @@ float ceilf(float x);
 float expf(float x);
 float logf(float x);
 float powf(float x, float y);
+
+double hypot(double x, double y);
+double copysign(double x, double y);
+float copysignf(float x, float y);
+double scalbn(double x, int n);
+float scalbnf(float x, int n);
+double log1p(double x);
+float log1pf(float x);
+double cbrt(double x);
+float cbrtf(float x);
+double fmin(double x, double y);
+float fminf(float x, float y);
+double fmax(double x, double y);
+float fmaxf(float x, float y);
+
+float atan2f(float y, float x);
+float asinf(float x);
+float acosf(float x);
+float fmodf(float x, float y);
+float roundf(float x);
+float truncf(float x);
+float log10f(float x);
+float log2f(float x);
+float ldexpf(float x, int exp);
+float frexpf(float x, int *exp);
+
+long lround(double x);
+long lroundf(float x);
+long long llround(double x);
+long long llroundf(float x);
+long lrint(double x);
+long lrintf(float x);
+long long llrint(double x);
+long long llrintf(float x);
 
 #ifdef __cplusplus
 }

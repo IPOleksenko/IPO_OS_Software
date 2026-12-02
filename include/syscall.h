@@ -29,7 +29,6 @@
 #define IPO_SYSCALL_FS_FTRUNCATE 0x101Bu
 #define IPO_SYSCALL_FS_MKDIR     0x101Cu
 #define IPO_SYSCALL_FS_RMDIR     0x101Du
-#define IPO_SYSCALL_FS_LSEEK64   0x101Eu
 
 #define IPO_SYSCALL_EXEC         0x1020u
 #define IPO_SYSCALL_READ         0x1021u
@@ -364,6 +363,38 @@
 #define IPO_SYSCALL_MMAP                  0x1206u
 #define IPO_SYSCALL_MUNMAP                0x1207u
 #define IPO_SYSCALL_MPROTECT              0x1208u
+#define IPO_SYSCALL_NANOS                 0x1209u
+#define IPO_SYSCALL_ELAPSED_NS            0x120Au
+#define IPO_SYSCALL_RTC_SET_CONFIG        0x120Bu
+
+#define IPO_RTC_SET_AUTO                  0u
+#define IPO_RTC_SET_MS                    1u
+#define IPO_RTC_SET_SEC                   2u
+#define IPO_RTC_SET_DAYS                  3u
+#define IPO_RTC_SET_NS                    4u
+
+#define IPO_RTC_CFG_SET_DATETIME          (1u << 0)
+#define IPO_RTC_CFG_SET_SPEC              (1u << 1)
+#define IPO_RTC_CFG_SET_TIME_FMT          (1u << 2)
+#define IPO_RTC_CFG_SET_DATE_FMT          (1u << 3)
+#define IPO_RTC_CFG_RESYNC                (1u << 4)
+
+typedef struct {
+    uint32_t flags;
+    int32_t  year;
+    uint32_t month;
+    uint32_t day;
+    uint32_t hour;
+    uint32_t minute;
+    uint32_t second;
+    uint32_t ms;
+    uint32_t ns;
+    uint32_t spec_kind;
+    uint64_t year_dec;
+    uint64_t spec;
+    uint64_t time_format;
+    uint64_t date_format;
+} ipo_rtc_config_req_t;
 
 #define IPO_CLOCK_REALTIME                0u
 #define IPO_CLOCK_MONOTONIC               1u
@@ -390,7 +421,8 @@ typedef struct {
 
 typedef struct {
     uint32_t mutex_addr;
-    uint32_t timeout_ms;
+    uint32_t reserved;
+    uint64_t timeout_ns;
 } ipo_cond_timedwait_req_t;
 
 #define IPO_SYSCALL_EXIT         0xFFFFu
@@ -502,46 +534,7 @@ static inline int ipo_close(int fd) {
     return ipo_syscall(IPO_SYSCALL_FS_CLOSE, 1u, args);
 }
 
-static inline int ipo_read(int fd, void *buf, uint32_t count, uint32_t offset) {
-    uint32_t args[4];
-    args[0] = (uint32_t)fd;
-    args[1] = (uint32_t)(uintptr_t)buf;
-    args[2] = count;
-    args[3] = offset;
-    return ipo_syscall(IPO_SYSCALL_FS_READ, 4u, args);
-}
-
-static inline int ipo_create(const char *path, uint8_t type) {
-    uint32_t args[2];
-    args[0] = (uint32_t)(uintptr_t)path;
-    args[1] = (uint32_t)type;
-    return ipo_syscall(IPO_SYSCALL_FS_CREATE, 2u, args);
-}
-
-static inline int ipo_write(int fd, const void *buf, uint32_t count, uint32_t offset) {
-    uint32_t args[4];
-    args[0] = (uint32_t)fd;
-    args[1] = (uint32_t)(uintptr_t)buf;
-    args[2] = count;
-    args[3] = offset;
-    return ipo_syscall(IPO_SYSCALL_FS_WRITE, 4u, args);
-}
-
-static inline int ipo_delete(const char *path) {
-    uint32_t args[1];
-    args[0] = (uint32_t)(uintptr_t)path;
-    return ipo_syscall(IPO_SYSCALL_FS_DELETE, 1u, args);
-}
-
-static inline int ipo_seek(int fd, int32_t offset, int whence) {
-    uint32_t args[3];
-    args[0] = (uint32_t)fd;
-    args[1] = (uint32_t)offset;
-    args[2] = (uint32_t)whence;
-    return ipo_syscall(IPO_SYSCALL_FS_SEEK, 3u, args);
-}
-
-static inline int ipo_read64(int fd, void *buf, uint32_t count, uint64_t offset) {
+static inline int ipo_read(int fd, void *buf, uint32_t count, uint64_t offset) {
     uint32_t args[5];
     args[0] = (uint32_t)fd;
     args[1] = (uint32_t)(uintptr_t)buf;
@@ -551,7 +544,14 @@ static inline int ipo_read64(int fd, void *buf, uint32_t count, uint64_t offset)
     return ipo_syscall(IPO_SYSCALL_FS_READ, 5u, args);
 }
 
-static inline int ipo_write64(int fd, const void *buf, uint32_t count, uint64_t offset) {
+static inline int ipo_create(const char *path, uint8_t type) {
+    uint32_t args[2];
+    args[0] = (uint32_t)(uintptr_t)path;
+    args[1] = (uint32_t)type;
+    return ipo_syscall(IPO_SYSCALL_FS_CREATE, 2u, args);
+}
+
+static inline int ipo_write(int fd, const void *buf, uint32_t count, uint64_t offset) {
     uint32_t args[5];
     args[0] = (uint32_t)fd;
     args[1] = (uint32_t)(uintptr_t)buf;
@@ -561,7 +561,13 @@ static inline int ipo_write64(int fd, const void *buf, uint32_t count, uint64_t 
     return ipo_syscall(IPO_SYSCALL_FS_WRITE, 5u, args);
 }
 
-static inline int64_t ipo_lseek64(int fd, int64_t offset, int whence) {
+static inline int ipo_delete(const char *path) {
+    uint32_t args[1];
+    args[0] = (uint32_t)(uintptr_t)path;
+    return ipo_syscall(IPO_SYSCALL_FS_DELETE, 1u, args);
+}
+
+static inline int64_t ipo_seek(int fd, int64_t offset, int whence) {
     int64_t pos = -1;
     uint64_t uoff = (uint64_t)offset;
     uint32_t args[5];
@@ -570,11 +576,11 @@ static inline int64_t ipo_lseek64(int fd, int64_t offset, int whence) {
     args[2] = (uint32_t)(uoff >> 32);
     args[3] = (uint32_t)whence;
     args[4] = (uint32_t)(uintptr_t)&pos;
-    if (ipo_syscall(IPO_SYSCALL_FS_LSEEK64, 5u, args) < 0) return -1;
+    if (ipo_syscall(IPO_SYSCALL_FS_SEEK, 5u, args) < 0) return -1;
     return pos;
 }
 
-static inline int ipo_truncate64(const char *path, uint64_t size) {
+static inline int ipo_truncate(const char *path, uint64_t size) {
     uint32_t args[3];
     args[0] = (uint32_t)(uintptr_t)path;
     args[1] = (uint32_t)(size & 0xFFFFFFFFu);
@@ -582,7 +588,7 @@ static inline int ipo_truncate64(const char *path, uint64_t size) {
     return ipo_syscall(IPO_SYSCALL_FS_TRUNCATE, 3u, args);
 }
 
-static inline int ipo_ftruncate64(int fd, uint64_t size) {
+static inline int ipo_ftruncate(int fd, uint64_t size) {
     uint32_t args[3];
     args[0] = (uint32_t)fd;
     args[1] = (uint32_t)(size & 0xFFFFFFFFu);
@@ -658,6 +664,11 @@ static inline int ipo_rtc_get_date_str(char *buf, uint32_t cap) {
 static inline int ipo_rtc_get_status(char *buf, uint32_t cap) {
     uint32_t args[2] = { (uint32_t)(uintptr_t)buf, cap };
     return ipo_syscall(IPO_SYSCALL_RTC_GET_STATUS, 2u, args);
+}
+
+static inline int ipo_rtc_set_config(const ipo_rtc_config_req_t *cfg) {
+    uint32_t args[1] = { (uint32_t)(uintptr_t)cfg };
+    return ipo_syscall(IPO_SYSCALL_RTC_SET_CONFIG, 1u, args);
 }
 
 static inline void ipo_exit(int status) {
@@ -1188,6 +1199,20 @@ static inline int ipo_clock_gettime(uint32_t clock_id, ipo_timespec_t *ts) {
 static inline int ipo_nanosleep(const ipo_timespec_t *req, ipo_timespec_t *rem) {
     uint32_t args[2] = { (uint32_t)(uintptr_t)req, (uint32_t)(uintptr_t)rem };
     return ipo_syscall(IPO_SYSCALL_NANOSLEEP, 2u, args);
+}
+
+static inline uint64_t ipo_nanos(void) {
+    uint64_t ns = 0ULL;
+    uint32_t args[1] = { (uint32_t)(uintptr_t)&ns };
+    if (ipo_syscall(IPO_SYSCALL_NANOS, 1u, args) < 0) return 0ULL;
+    return ns;
+}
+
+static inline uint64_t ipo_elapsed_ns(uint64_t start_ns) {
+    uint64_t elapsed = 0ULL;
+    uint32_t args[2] = { (uint32_t)(uintptr_t)&start_ns, (uint32_t)(uintptr_t)&elapsed };
+    if (ipo_syscall(IPO_SYSCALL_ELAPSED_NS, 2u, args) < 0) return 0ULL;
+    return elapsed;
 }
 
 static inline int ipo_futex(volatile uint32_t *uaddr, uint32_t op, uint32_t val, uint32_t timeout_or_ts) {

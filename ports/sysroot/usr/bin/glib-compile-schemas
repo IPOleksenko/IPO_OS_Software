@@ -1,0 +1,2 @@
+#!/bin/sh
+exec /home/ipoleksenko/Project/IPO_OS_Software/ports/musl_run.sh /home/ipoleksenko/Project/IPO_OS_Software/ports/sysroot/usr/bin/glib-compile-schemas.target "$@"

@@ -175,7 +175,7 @@ __attribute__((regparm(1))) void *___tls_get_addr(tls_index_t *ti) {
  * Misc libc / math helpers for Rust std
  * ========================================================================= */
 int bcmp(const void *s1, const void *s2, size_t n) { return memcmp(s1, s2, n); }
-float roundf(float x) { return (x >= 0.0f) ? (float)(long)(x + 0.5f) : (float)(long)(x - 0.5f); }
+__attribute__((weak)) float roundf(float x) { return (x >= 0.0f) ? (float)(long)(x + 0.5f) : (float)(long)(x - 0.5f); }
 double fma(double x, double y, double z) { return x * y + z; }
 
 __attribute__((weak)) int rust_eh_personality(void) { return 0; }

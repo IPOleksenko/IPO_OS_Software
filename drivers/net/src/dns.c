@@ -144,8 +144,10 @@ bool dns_resolve_ex(const char *hostname, ip4_addr_t *out_ip, uint32_t timeout_m
     if (timeout_ms == 0) timeout_ms = 3000;
 
     uint32_t pid = (uint32_t)ipo_syscall(IPO_SYSCALL_GETPID, 0, NULL);
-    uint16_t client_port = 52000 + (uint16_t)((pid * 43 + timer_millis()) % 10000);
-    uint16_t query_id = (uint16_t)(((pid & 0x3F) << 10) ^ (timer_millis() & 0x3FF) ^ 0xA5A5);
+    static volatile uint32_t s_dns_seq = 0u;
+    uint32_t seq = __atomic_add_fetch(&s_dns_seq, 1u, __ATOMIC_RELAXED);
+    uint16_t client_port = 52000 + (uint16_t)((pid * 43u + seq * 17u + timer_millis()) % 10000u);
+    uint16_t query_id = (uint16_t)(((pid & 0x3Fu) << 10) ^ ((seq * 251u) & 0xFFFFu) ^ (timer_millis() & 0x3FFu) ^ 0xA5A5u);
     if (query_id == 0) query_id = 0x1234;
 
     /* Construct DNS query packet */

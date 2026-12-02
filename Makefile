@@ -28,4 +28,4 @@ check-submodules:
 		echo "================================================================="; \
 	fi
 
-.PHONY: all check-submodules lib drivers applications toolchain font-databases load-apps format-disk create-disk live-image clean clean-all
+.PHONY: all check-submodules lib drivers applications toolchain font-databases load-apps load-firefox format-disk create-disk live-image clean clean-all

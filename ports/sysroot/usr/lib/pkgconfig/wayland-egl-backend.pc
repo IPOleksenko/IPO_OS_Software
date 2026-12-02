@@ -1,0 +1,7 @@
+prefix=/home/ipoleksenko/Project/IPO_OS_Software/ports/sysroot/usr
+includedir=${prefix}/include
+
+Name: wayland-egl-backend
+Description: Backend wayland-egl interface
+Version: 3
+Cflags: -I${includedir}

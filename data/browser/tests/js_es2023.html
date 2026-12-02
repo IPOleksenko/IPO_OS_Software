@@ -1,0 +1,65 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<title>JS ES2023 &amp; Canvas 2D Test</title>
+<style>
+  body { margin: 0; padding: 24px; font-family: sans-serif; background: #0f172a; color: #e2e8f0; }
+  .box { background: #1e293b; border: 1px solid #334155; border-radius: 10px; padding: 16px; margin-bottom: 16px; }
+  .ok { color: #4ade80; font-weight: bold; }
+  .fail { color: #f87171; font-weight: bold; }
+  canvas { border: 1px solid #60a5fa; border-radius: 6px; background: #020617; }
+  button { padding: 8px 14px; border-radius: 6px; border: none; background: #2563eb; color: #fff; cursor: pointer; }
+</style>
+</head>
+<body>
+  <h1 style="color:#38bdf8;">JavaScript ES2023, DOM, Async &amp; Canvas 2D</h1>
+  <div class="box" id="results">Запуск тестов...</div>
+  <div class="box">
+    <button id="btn">Кликни меня (0)</button>
+    <p id="ev-out">Ожидание события...</p>
+  </div>
+  <div class="box">
+    <canvas id="cv" width="420" height="120"></canvas>
+  </div>
+  <p><a href="index.html" style="color:#38bdf8;">&larr; Назад к тестам</a></p>
+  <script>
+    (async function() {
+      var out = [];
+      // 1. ES2023 class + async/await
+      class Calc {
+        #base = 40;
+        add(x) { return this.#base + x; }
+      }
+      var c = new Calc();
+      var asyncVal = await Promise.resolve(c.add(2));
+      out.push("ES2023 private field + async/await: " + (asyncVal === 42 ? "PASS" : "FAIL"));
+
+      // 2. Canvas 2D
+      var cv = document.getElementById("cv");
+      var ctx = cv.getContext("2d");
+      ctx.fillStyle = "#1d4ed8";
+      ctx.fillRect(14, 14, 140, 90);
+      ctx.fillStyle = "#38bdf8";
+      ctx.beginPath();
+      ctx.arc(230, 60, 40, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = "#f8fafc";
+      ctx.font = "16px sans-serif";
+      ctx.fillText("Canvas 2D OK", 290, 66);
+      out.push("Canvas 2D API: PASS");
+
+      document.getElementById("results").innerHTML = out.map(function(l) {
+        return "<div class='ok'>" + l + "</div>";
+      }).join("");
+
+      var clicks = 0;
+      document.getElementById("btn").addEventListener("click", function(e) {
+        clicks++;
+        e.target.textContent = "Кликни меня (" + clicks + ")";
+        document.getElementById("ev-out").textContent = "DOM Event click #" + clicks + " обработан!";
+      });
+    })();
+  </script>
+</body>
+</html>

@@ -138,7 +138,7 @@ uint64_t __libc_start_main(void *main_func, int argc, char **argv, char **envp) 
 
     if (is_struct) {
         static uint8_t *struct_buf = NULL;
-        const size_t struct_buf_cap = 512;
+        const size_t struct_buf_cap = 8192;
         if (!struct_buf) {
             struct_buf = (uint8_t *)malloc(struct_buf_cap);
         }
@@ -183,7 +183,11 @@ uint64_t __libc_start_main(void *main_func, int argc, char **argv, char **envp) 
             const char *fmt = __ipo_return_format ? __ipo_return_format : "struct";
             ipo_set_return_custom(fmt, struct_buf, written_size);
         }
-    } else {
+    }
+
+    uint8_t fpu_tbyte[10];
+    bool has_fpu_ret = false;
+    if (!is_struct) {
         typedef int (*scalar_main_fn)(int, char**, char**);
         scalar_main_fn scalar_main = (scalar_main_fn)main_func;
         __asm__ volatile(
@@ -196,6 +200,12 @@ uint64_t __libc_start_main(void *main_func, int argc, char **argv, char **envp) 
             : "r"(scalar_main), "r"(envp), "r"(argv), "r"(argc)
             : "ecx", "memory", "cc"
         );
+        uint16_t fpu_sw = 0;
+        __asm__ volatile("fnstsw %0" : "=a"(fpu_sw));
+        if ((fpu_sw & 0x3800u) == 0x3800u) {
+            __asm__ volatile("fstpt (%0)" : : "r"(fpu_tbyte) : "memory");
+            has_fpu_ret = true;
+        }
     }
 
     /* Run atexit handlers and global destructors (.fini / .fini_array) */
@@ -204,5 +214,9 @@ uint64_t __libc_start_main(void *main_func, int argc, char **argv, char **envp) 
     /* Flush stdio */
     fflush(NULL);
 
-    return ((uint64_t)ret_edx << 32) | (uint64_t)ret_eax;
+    uint64_t ret64 = ((uint64_t)ret_edx << 32) | (uint64_t)ret_eax;
+    if (has_fpu_ret) {
+        __asm__ volatile("fldt (%0)" : : "r"(fpu_tbyte) : "memory");
+    }
+    return ret64;
 }

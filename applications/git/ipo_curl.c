@@ -19,7 +19,7 @@
 
 #include "../../lib/bearssl/inc/bearssl.h"
 #define static_const static const
-#include "../links/upstream/certs.inc"
+#include "certs.inc"
 #undef static_const
 
 /* --------------------------------------------------------------------------

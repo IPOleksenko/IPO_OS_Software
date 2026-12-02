@@ -295,10 +295,10 @@ int ipo_libc_fd_fstat(int fd, struct stat *statbuf) {
         statbuf->st_size = (int32_t)len;
     } else if (ofd->kind == IPO_FD_FILE && ofd->kfd >= 0) {
         pthread_mutex_lock(&ofd->io_lock);
-        int64_t cur = ipo_lseek64(ofd->kfd, 0, SEEK_CUR);
-        int64_t size = ipo_lseek64(ofd->kfd, 0, SEEK_END);
+        int64_t cur = ipo_seek(ofd->kfd, 0, SEEK_CUR);
+        int64_t size = ipo_seek(ofd->kfd, 0, SEEK_END);
         if (cur >= 0) {
-            ipo_lseek64(ofd->kfd, cur, SEEK_SET);
+            ipo_seek(ofd->kfd, cur, SEEK_SET);
         }
         pthread_mutex_unlock(&ofd->io_lock);
         statbuf->st_mode = S_IFREG | 0644;
@@ -420,7 +420,7 @@ int open(const char *pathname, int flags, ...) {
     }
 
     if ((flags & O_TRUNC) && ((flags & IPO_O_ACCMODE) != O_RDONLY)) {
-        if (ipo_ftruncate64(kfd, 0) < 0) {
+        if (ipo_ftruncate(kfd, 0) < 0) {
             ipo_close(kfd);
             errno = EIO;
             return -1;
@@ -428,9 +428,9 @@ int open(const char *pathname, int flags, ...) {
     }
 
     if (flags & O_APPEND) {
-        ipo_lseek64(kfd, 0, SEEK_END);
+        ipo_seek(kfd, 0, SEEK_END);
     } else {
-        ipo_lseek64(kfd, 0, SEEK_SET);
+        ipo_seek(kfd, 0, SEEK_SET);
     }
 
     ipo_ofd_t *ofd = ofd_alloc(IPO_FD_FILE, flags);
@@ -751,7 +751,7 @@ ssize_t write(int fd, const void *buf, size_t count) {
         } else {
             pthread_mutex_lock(&ofd->io_lock);
             if (ofd->open_flags & O_APPEND) {
-                ipo_lseek64(ofd->kfd, 0, SEEK_END);
+                ipo_seek(ofd->kfd, 0, SEEK_END);
             }
             uint32_t args[3] = { (uint32_t)ofd->kfd, (uint32_t)(uintptr_t)buf, (uint32_t)count };
             int r = ipo_syscall(IPO_SYSCALL_FS_WRITE, 3u, args);
@@ -800,9 +800,9 @@ ssize_t pread(int fd, void *buf, size_t count, off_t offset) {
     }
 
     pthread_mutex_lock(&ofd->io_lock);
-    int64_t saved = ipo_lseek64(ofd->kfd, 0, SEEK_CUR);
+    int64_t saved = ipo_seek(ofd->kfd, 0, SEEK_CUR);
     ssize_t ret = -1;
-    if (ipo_lseek64(ofd->kfd, (int64_t)offset, SEEK_SET) < 0) {
+    if (ipo_seek(ofd->kfd, (int64_t)offset, SEEK_SET) < 0) {
         errno = EINVAL;
     } else {
         uint32_t args[3] = { (uint32_t)ofd->kfd, (uint32_t)(uintptr_t)buf, (uint32_t)count };
@@ -814,7 +814,7 @@ ssize_t pread(int fd, void *buf, size_t count, off_t offset) {
         }
     }
     if (saved >= 0) {
-        ipo_lseek64(ofd->kfd, saved, SEEK_SET);
+        ipo_seek(ofd->kfd, saved, SEEK_SET);
     }
     pthread_mutex_unlock(&ofd->io_lock);
     ofd_release(ofd);
@@ -847,9 +847,9 @@ ssize_t pwrite(int fd, const void *buf, size_t count, off_t offset) {
     }
 
     pthread_mutex_lock(&ofd->io_lock);
-    int64_t saved = ipo_lseek64(ofd->kfd, 0, SEEK_CUR);
+    int64_t saved = ipo_seek(ofd->kfd, 0, SEEK_CUR);
     ssize_t ret = -1;
-    if (ipo_lseek64(ofd->kfd, (int64_t)offset, SEEK_SET) < 0) {
+    if (ipo_seek(ofd->kfd, (int64_t)offset, SEEK_SET) < 0) {
         errno = EINVAL;
     } else {
         uint32_t args[3] = { (uint32_t)ofd->kfd, (uint32_t)(uintptr_t)buf, (uint32_t)count };
@@ -861,7 +861,7 @@ ssize_t pwrite(int fd, const void *buf, size_t count, off_t offset) {
         }
     }
     if (saved >= 0) {
-        ipo_lseek64(ofd->kfd, saved, SEEK_SET);
+        ipo_seek(ofd->kfd, saved, SEEK_SET);
     }
     pthread_mutex_unlock(&ofd->io_lock);
     ofd_release(ofd);
@@ -888,7 +888,7 @@ off_t lseek(int fd, off_t offset, int whence) {
         return -1;
     }
     pthread_mutex_lock(&ofd->io_lock);
-    int64_t res = ipo_lseek64(ofd->kfd, (int64_t)offset, whence);
+    int64_t res = ipo_seek(ofd->kfd, (int64_t)offset, whence);
     pthread_mutex_unlock(&ofd->io_lock);
     ofd_release(ofd);
     if (res < 0) {

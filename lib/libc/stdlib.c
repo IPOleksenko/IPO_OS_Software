@@ -34,6 +34,7 @@ static block_hdr_t *heap_tail = NULL;
 static block_hdr_t *free_bins[NUM_BINS];
 static uint32_t bin_bitmap = 0;
 static volatile uint8_t heap_lock = 0;
+static size_t s_heap_sbrk_total = 0;
 
 static uint32_t size_to_bin(size_t size) {
     if (size <= 128u) {
@@ -190,17 +191,28 @@ static void *malloc_locked(size_t size) {
         return (void *)((uint8_t *)fit + HDR_SIZE);
     }
 
-    /* Request memory from kernel */
+    /* Request memory from kernel with adaptive chunk sizing to avoid thousands of tiny sbrk syscalls */
     size_t alloc_size = ALIGN8(size + HDR_SIZE);
-    if (alloc_size < 65536u) {
-        alloc_size = 65536u; /* Allocate in 64KB chunks to reduce syscall overhead */
+    size_t min_chunk = 65536u;
+    if (s_heap_sbrk_total >= 32u * 1024u * 1024u) min_chunk = 4u * 1024u * 1024u;
+    else if (s_heap_sbrk_total >= 4u * 1024u * 1024u) min_chunk = 1024u * 1024u;
+    else if (s_heap_sbrk_total >= 512u * 1024u) min_chunk = 262144u;
+    if (alloc_size < min_chunk) {
+        alloc_size = min_chunk;
     }
 
     void *p = heap_sbrk_reserve(alloc_size);
+    if (p == NULL && alloc_size > ALIGN8(size + HDR_SIZE)) {
+        /* Fallback to smaller chunk near heap ceiling */
+        alloc_size = ALIGN8(size + HDR_SIZE);
+        if (alloc_size < 65536u) alloc_size = 65536u;
+        p = heap_sbrk_reserve(alloc_size);
+    }
     if (p == NULL) {
         errno = ENOMEM;
         return NULL;
     }
+    s_heap_sbrk_total += alloc_size;
 
     block_hdr_t *new_block = (block_hdr_t *)p;
     new_block->magic = BLOCK_MAGIC;
@@ -241,8 +253,8 @@ static void free_locked(void *ptr) {
 
     /* Coalesce with phys_next if free and physically contiguous */
     block_hdr_t *nxt = block->phys_next;
-    if (nxt && nxt->magic == BLOCK_MAGIC && nxt->is_free &&
-        (uint8_t *)block + HDR_SIZE + block->size == (uint8_t *)nxt) {
+    if (nxt && (uint8_t *)block + HDR_SIZE + block->size == (uint8_t *)nxt &&
+        nxt->magic == BLOCK_MAGIC && nxt->is_free) {
         bin_remove(nxt);
         block->size += HDR_SIZE + nxt->size;
         block->phys_next = nxt->phys_next;
@@ -253,7 +265,9 @@ static void free_locked(void *ptr) {
 
     /* Coalesce with phys_prev if free and physically contiguous */
     block_hdr_t *prv = block->phys_prev;
-    if (prv && prv->magic == BLOCK_MAGIC && prv->is_free &&
+    if (prv && (uintptr_t)prv >= (uintptr_t)heap_head && (uintptr_t)prv < (uintptr_t)block &&
+        ((uintptr_t)prv & 7u) == 0u &&
+        prv->magic == BLOCK_MAGIC && prv->is_free &&
         (uint8_t *)prv + HDR_SIZE + prv->size == (uint8_t *)block) {
         bin_remove(prv);
         prv->size += HDR_SIZE + block->size;
@@ -301,6 +315,23 @@ void free(void *ptr) {
     }
     free_locked(ptr);
     heap_lock_release();
+}
+
+size_t malloc_usable_size(void *ptr) {
+    if (!ptr) return 0u;
+    size_t res = 0u;
+    heap_lock_acquire();
+    int aidx = find_aligned_locked(ptr);
+    if (aidx >= 0) {
+        res = s_aligned_tbl[aidx].user_size;
+    } else {
+        block_hdr_t *block = (block_hdr_t *)((uint8_t *)ptr - HDR_SIZE);
+        if (block->magic == BLOCK_MAGIC && !block->is_free) {
+            res = block->size;
+        }
+    }
+    heap_lock_release();
+    return res;
 }
 
 void *calloc(size_t nmemb, size_t size) {

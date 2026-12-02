@@ -21,11 +21,17 @@ all: check-submodules lib drivers applications toolchain font-databases
 
 check-submodules:
 	@if [ ! -f "$(SENSE_SUBMODULE_MARKER)" ] || [ ! -f "$(GIT_SUBMODULE_MARKER)" ]; then \
-		echo "================================================================="; \
-		echo " NOTE: Submodule sources not found in third_party/;"; \
-		echo " to initialize submodules, run:"; \
-		echo "   git submodule update --init --recursive"; \
-		echo "================================================================="; \
+		if [ -d .git ] && command -v git >/dev/null 2>&1; then \
+			echo "[submodules] Initializing missing third_party submodules..."; \
+			git submodule update --init --recursive; \
+		else \
+			echo "================================================================="; \
+			echo " ERROR: Submodule sources not found in third_party/;"; \
+			echo " to initialize submodules, run:"; \
+			echo "   git submodule update --init --recursive"; \
+			echo "================================================================="; \
+			exit 1; \
+		fi; \
 	fi
 
 .PHONY: all check-submodules lib drivers applications toolchain font-databases load-apps load-firefox format-disk create-disk live-image clean clean-all

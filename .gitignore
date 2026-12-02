@@ -8,6 +8,13 @@ applications/pokered/rust/target/
 *.so
 *.d
 
+# Keep toolchain, sysroot, and staged ports binaries/libraries/objects
+!toolchain_x86_64/**
+!sysroot_x86_64/**
+!ports/sysroot/**
+!ports/rootfs/**
+!ports/ff_rootfs/**
+
 # Virtual disk images
 *.img
 *.iso

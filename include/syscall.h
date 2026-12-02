@@ -29,6 +29,7 @@
 #define IPO_SYSCALL_FS_FTRUNCATE 0x101Bu
 #define IPO_SYSCALL_FS_MKDIR     0x101Cu
 #define IPO_SYSCALL_FS_RMDIR     0x101Du
+#define IPO_SYSCALL_FS_LSEEK64   0x101Eu
 
 #define IPO_SYSCALL_EXEC         0x1020u
 #define IPO_SYSCALL_READ         0x1021u
@@ -576,7 +577,7 @@ static inline int64_t ipo_seek(int fd, int64_t offset, int whence) {
     args[2] = (uint32_t)(uoff >> 32);
     args[3] = (uint32_t)whence;
     args[4] = (uint32_t)(uintptr_t)&pos;
-    if (ipo_syscall(IPO_SYSCALL_FS_SEEK, 5u, args) < 0) return -1;
+    if ((int)ipo_syscall(IPO_SYSCALL_FS_LSEEK64, 5u, args) < 0) return -1;
     return pos;
 }
 

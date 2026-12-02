@@ -1108,47 +1108,51 @@ static unsigned char *read_temp_file_all(const char *path, size_t *out_len) {
 }
 
 static int ipo_exec_safe(const char *path, int argc, char **argv) {
-    int pid = (int)getpid();
-    if (pid < 1 || pid > 14) pid = 1;
-    /*
-     * Per-PID 64 KiB region at 0x0F600000 + pid * 0x10000.
-     * This range (< 0x10000000, outside 0x00800000 binary_base) remains
-     * identity-mapped across parent, child, and kernel page directories
-     * during synchronous child execution inside int $0x80 (SYS_PROC_EXEC).
-     */
-    uint8_t *region = (uint8_t *)(uintptr_t)(0x0F600000u + (uint32_t)pid * 0x10000u);
+    size_t region_size = 0x10000u;
+    uint8_t *region = (uint8_t *)malloc(region_size);
+    if (!region) return -1;
+
     char **sh_argv = (char **)(uintptr_t)region;
     char *str_cur = (char *)(region + ((size_t)(argc + 2) * sizeof(char *)));
-    char *str_end = (char *)(region + 0x8000u);
+    char *str_end = (char *)(region + region_size - 64u);
 
     char *sh_path = str_cur;
     size_t plen = strlen(path) + 1;
-    if (str_cur + plen >= str_end) return -1;
+    if (str_cur + plen >= str_end) {
+        free(region);
+        return -1;
+    }
     memcpy(sh_path, path, plen);
     str_cur += plen;
 
     for (int i = 0; i < argc; i++) {
         const char *a = argv[i] ? argv[i] : "";
         size_t alen = strlen(a) + 1;
-        if (str_cur + alen >= str_end) return -1;
+        if (str_cur + alen >= str_end) {
+            free(region);
+            return -1;
+        }
         sh_argv[i] = str_cur;
         memcpy(str_cur, a, alen);
         str_cur += alen;
     }
     sh_argv[argc] = NULL;
 
-    uint32_t new_sp = ((uint32_t)(uintptr_t)(region + 0x10000u) - 64u) & ~15u;
-    uint32_t *sys_args = (uint32_t *)(uintptr_t)new_sp;
+    uint32_t *sys_args = (uint32_t *)(uintptr_t)(region + region_size - 32u);
     sys_args[0] = (uint32_t)(uintptr_t)sh_path;
     sys_args[1] = (uint32_t)argc;
     sys_args[2] = (uint32_t)(uintptr_t)sh_argv;
+
+    int pid = (int)getpid();
+    if (pid < 1 || pid > 14) pid = 1;
+    uint32_t new_sp = (0x0F600000u + (uint32_t)pid * 0x10000u + 0x10000u - 64u) & ~15u;
 
     int ret;
     __asm__ volatile(
         "movl %%esp, %%edx\n\t"
         "movl %%ebp, %%esi\n\t"
-        "movl %%ecx, %%esp\n\t"
-        "movl %%ecx, %%ebp\n\t"
+        "movl %4, %%esp\n\t"
+        "movl %4, %%ebp\n\t"
         "pushl %%edx\n\t"
         "pushl %%esi\n\t"
         "int $0x80\n\t"
@@ -1157,9 +1161,10 @@ static int ipo_exec_safe(const char *path, int argc, char **argv) {
         "movl %%esi, %%ebp\n\t"
         "movl %%edx, %%esp\n\t"
         : "=a"(ret)
-        : "a"((uint32_t)IPO_SYSCALL_EXEC), "b"(3u), "c"(new_sp)
+        : "a"((uint32_t)IPO_SYSCALL_EXEC), "b"(3u), "c"((uint32_t)(uintptr_t)sys_args), "r"(new_sp)
         : "edx", "esi", "memory", "cc"
     );
+    free(region);
     return ret;
 }
 

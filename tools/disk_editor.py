@@ -869,7 +869,8 @@ class DiskImage:
         if destpath == '/':
             parent = 1
             name = os.path.basename(localpath)
-            target = -1
+            ent = self.find_entry(parent, name)
+            target = ent['inode'] if ent else -1
         else:
             parent, name = self.path_parent(destpath)
             if parent < 0:
@@ -879,16 +880,17 @@ class DiskImage:
             # treat it as a directory target and place the file inside it
             if name in ('.', '..'):
                 name = os.path.basename(localpath)
-
-            # If destpath resolves to an existing inode and it's a directory,
-            # copy the file into that directory using the local filename.
-            target = self.path_resolve(destpath)
-            if target >= 0:
-                tinode = self.read_inode(target)
-                if tinode['mode'] & 1:
-                    parent = target
-                    name = os.path.basename(localpath)
-                    target = -1
+                ent = self.find_entry(parent, name)
+                target = ent['inode'] if ent else -1
+            else:
+                target = self.path_resolve(destpath)
+                if target >= 0:
+                    tinode = self.read_inode(target)
+                    if tinode['mode'] & 1:
+                        parent = target
+                        name = os.path.basename(localpath)
+                        ent = self.find_entry(parent, name)
+                        target = ent['inode'] if ent else -1
 
         if target < 0:
             ino = self.allocate_inode()
@@ -903,6 +905,12 @@ class DiskImage:
             target = ino
 
         inode = self.read_inode(target)
+        if inode['mode'] & 1:
+            raise DiskError(f'destination is a directory: {destpath}')
+        if inode['mode'] == 0:
+            inode['mode'] = 2
+        if inode['links_count'] == 0:
+            inode['links_count'] = 1
         self.free_inode_blocks(inode)
         inode['size'] = 0
         self.write_inode(target, inode)

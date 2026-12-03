@@ -19,10 +19,14 @@ from disk_editor import DiskImage, DiskError
 
 
 def safe_mkdir(disk, path):
-    try:
-        disk.mkdir(path)
-    except Exception:
-        pass
+    existing = disk.path_resolve(path)
+    if existing >= 0:
+        inode = disk.read_inode(existing)
+        if inode['mode'] & 1:
+            return
+        if not disk.delete(path):
+            raise DiskError(f"path exists and is not a directory: {path}")
+    disk.mkdir(path)
 
 
 def safe_put(disk, src_path, dest_path):

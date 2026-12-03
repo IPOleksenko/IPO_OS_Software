@@ -27,6 +27,8 @@ extern process_t *process_get_current(void);
 extern void process_set_return_format(process_t *proc, const char *fmt);
 extern bool process_has_explicit_return(const process_t *proc);
 extern void process_set_proc_exit_code(process_t *proc, int code);
+extern void process_thread_main_exit(process_t *proc);
+extern bool process_is_running(const process_t *proc);
 extern void process_yield(void);
 extern uint32_t process_mmap(process_t *proc, uint32_t hint, uint32_t len, uint32_t prot, uint32_t flags);
 extern int process_munmap(process_t *proc, uint32_t addr, uint32_t len);
@@ -39,6 +41,19 @@ extern void arch_mmu_set_root(uint64_t root_paddr);
 extern void smp_tlb_shootdown(uint64_t root_paddr, uint32_t vaddr, bool flush_all);
 extern void smp_preempt_disable(void);
 extern void smp_preempt_enable(void);
+
+static inline void p_lock(spinlock_t *sl) {
+    smp_preempt_disable();
+    spin_lock(sl);
+}
+
+static inline void p_unlock(spinlock_t *sl) {
+    spin_unlock(sl);
+    smp_preempt_enable();
+}
+
+#define spin_lock(sl)   p_lock(sl)
+#define spin_unlock(sl) p_unlock(sl)
 extern void syscall_update_exception_page_directory(void);
 extern bool address_space_set_identity_range(void *space, uint32_t vaddr, uint32_t len, bool mapped);
 typedef struct posix_addr_space {
@@ -395,24 +410,36 @@ typedef struct {
     int count;
 } posix_epoll_t;
 
-#define POSIX_MEMFD_OLD_MAX 32
 #define POSIX_MEMFD_MAX 512
+#define POSIX_MEMFD_MAP_MAX 1024
 
 typedef struct {
-    uint64_t uaddr;
-    uint32_t size;
-    uint32_t cap;
-    int      refs;
-    uint64_t old_uaddrs[POSIX_MEMFD_OLD_MAX];
-    uint32_t old_caps[POSIX_MEMFD_OLD_MAX];
-    int      old_count;
-    bool     registered;
-    uint32_t pid;
+    uint32_t  *pages;
+    uint32_t   page_cap;
+    uint32_t   page_cnt;
+    uint32_t   size;
+    uint32_t   cap;
+    int        refs;
+    bool       registered;
+    uint32_t   pid;
     spinlock_t lock;
 } posix_memfd_t;
 
+typedef struct {
+    bool           used;
+    bool           uses_vres;
+    uint32_t       pid;
+    uint64_t       va;
+    uint64_t       len;
+    uint32_t       first_pg;
+    posix_memfd_t *mfd;
+} posix_memfd_map_t;
+
 static posix_memfd_t *s_memfds[POSIX_MEMFD_MAX];
 static spinlock_t s_memfds_lock;
+static posix_memfd_map_t s_memfd_maps[POSIX_MEMFD_MAP_MAX];
+static spinlock_t s_memfd_maps_lock = {0};
+static spinlock_t s_unix_close_lock = {0};
 
 #define POSIX_HI_KSTACK_SLOTS 256
 #define POSIX_HI_KSTACK_SIZE  16384u
@@ -506,13 +533,16 @@ static uint8_t s_kmm_stack[16384] __attribute__((aligned(16)));
 static volatile uint8_t s_kmm_lock = 0u;
 
 typedef struct {
-    int op; /* 0..9, 10=copy_from_va64, 11=read_cstr_va64, 12=copy_to_va64, 13=atomic_load32, 14=atomic_store32, 15=read_cstr_inline */
+    int op; /* 0..9, 10=copy_from_va64, 11=read_cstr_va64, 12=copy_to_va64, 13=atomic_load32, 14=atomic_store32, 15=read_cstr_inline, 19=alloc_zero_pages, 20=map_phys_pages, 21=memfd_kbuf_xfer, 22=unmap_no_free */
     process_t *proc;
     uint32_t addr, len, prot, flags;
     uint64_t va64, len64;
     void *buf;
     void *buf_out;
     const void *src;
+    uint32_t *pages;
+    uint32_t  page_cnt;
+    uint32_t  memfd_off;
     uint32_t ret_u32;
     uint32_t u32_val;
     int ret_int;
@@ -530,6 +560,40 @@ static posix_vres_t s_vres[POSIX_VRES_MAX];
 static uint64_t s_vres_next = 0x200000000ULL; /* 8 GiB virtual reservation base */
 static spinlock_t s_vres_lock = {0};
 
+static uint64_t *pml4_walk_pt(uint64_t cr3_root, uint64_t p, bool alloc_missing) {
+    uint64_t *pml4 = (uint64_t *)(uintptr_t)(uint32_t)(cr3_root & ~0xFFFULL);
+    if (!pml4) return NULL;
+    uint32_t i4 = (uint32_t)((p >> 39) & 0x1FFu);
+    uint32_t i3 = (uint32_t)((p >> 30) & 0x1FFu);
+    uint32_t i2 = (uint32_t)((p >> 21) & 0x1FFu);
+    if (!(pml4[i4] & 1ULL)) {
+        if (!alloc_missing) return NULL;
+        void *t = memory_page_alloc();
+        if (!t) return NULL;
+        memset(t, 0, 4096);
+        pml4[i4] = (uint64_t)(uint32_t)(uintptr_t)t | 0x07ULL;
+    }
+    uint64_t *pdpt = (uint64_t *)(uintptr_t)(uint32_t)(pml4[i4] & 0x000FFFFFFFFFF000ULL);
+    if (!(pdpt[i3] & 1ULL)) {
+        if (!alloc_missing) return NULL;
+        void *t = memory_page_alloc();
+        if (!t) return NULL;
+        memset(t, 0, 4096);
+        pdpt[i3] = (uint64_t)(uint32_t)(uintptr_t)t | 0x07ULL;
+    }
+    if (pdpt[i3] & 0x80ULL) return NULL;
+    uint64_t *pd = (uint64_t *)(uintptr_t)(uint32_t)(pdpt[i3] & 0x000FFFFFFFFFF000ULL);
+    if (!(pd[i2] & 1ULL)) {
+        if (!alloc_missing) return NULL;
+        void *t = memory_page_alloc();
+        if (!t) return NULL;
+        memset(t, 0, 4096);
+        pd[i2] = (uint64_t)(uint32_t)(uintptr_t)t | 0x07ULL;
+    }
+    if (pd[i2] & 0x80ULL) return NULL;
+    return (uint64_t *)(uintptr_t)(uint32_t)(pd[i2] & 0x000FFFFFFFFFF000ULL);
+}
+
 static int pml4_commit_range(uint64_t cr3_root, uint64_t va, uint64_t len, uint32_t ipo_prot, bool zero_existing, bool demand_zero) {
     uint64_t *pml4 = (uint64_t *)(uintptr_t)(uint32_t)(cr3_root & ~0xFFFULL);
     if (!pml4 || len == 0ULL) return -1;
@@ -539,31 +603,9 @@ static int pml4_commit_range(uint64_t cr3_root, uint64_t va, uint64_t len, uint3
     if (ipo_prot & PROT_WRITE) leaf_flags |= 0x02ULL;
     uint64_t reserve_flags = 0x200ULL | ((ipo_prot & PROT_WRITE) ? 0x02ULL : 0ULL);
     for (uint64_t p = start; p < end; p += 4096ULL) {
-        uint32_t i4 = (uint32_t)((p >> 39) & 0x1FFu);
-        uint32_t i3 = (uint32_t)((p >> 30) & 0x1FFu);
-        uint32_t i2 = (uint32_t)((p >> 21) & 0x1FFu);
+        uint64_t *pt = pml4_walk_pt(cr3_root, p, true);
+        if (!pt) return -1;
         uint32_t i1 = (uint32_t)((p >> 12) & 0x1FFu);
-        if (!(pml4[i4] & 1ULL)) {
-            void *t = memory_page_alloc();
-            if (!t) return -1;
-            memset(t, 0, 4096);
-            pml4[i4] = (uint64_t)(uint32_t)(uintptr_t)t | 0x07ULL;
-        }
-        uint64_t *pdpt = (uint64_t *)(uintptr_t)(uint32_t)(pml4[i4] & 0x000FFFFFFFFFF000ULL);
-        if (!(pdpt[i3] & 1ULL)) {
-            void *t = memory_page_alloc();
-            if (!t) return -1;
-            memset(t, 0, 4096);
-            pdpt[i3] = (uint64_t)(uint32_t)(uintptr_t)t | 0x07ULL;
-        }
-        uint64_t *pd = (uint64_t *)(uintptr_t)(uint32_t)(pdpt[i3] & 0x000FFFFFFFFFF000ULL);
-        if (!(pd[i2] & 1ULL)) {
-            void *t = memory_page_alloc();
-            if (!t) return -1;
-            memset(t, 0, 4096);
-            pd[i2] = (uint64_t)(uint32_t)(uintptr_t)t | 0x07ULL;
-        }
-        uint64_t *pt = (uint64_t *)(uintptr_t)(uint32_t)(pd[i2] & 0x000FFFFFFFFFF000ULL);
         if (pt[i1] & 1ULL) {
             uint64_t phys = pt[i1] & 0x000FFFFFFFFFF000ULL;
             if (zero_existing && phys) {
@@ -582,7 +624,22 @@ static int pml4_commit_range(uint64_t cr3_root, uint64_t va, uint64_t len, uint3
     return 0;
 }
 
-static void pml4_unmap_range(uint64_t cr3_root, uint64_t va, uint64_t len, bool free_frames) {
+static int pml4_map_phys_pages(uint64_t cr3_root, uint64_t va, const uint32_t *pages, uint32_t page_cnt, uint32_t ipo_prot) {
+    if (!cr3_root || !pages || page_cnt == 0u) return -1;
+    uint64_t start = va & ~0xFFFULL;
+    uint64_t leaf_flags = 0x05ULL | ((ipo_prot & PROT_WRITE) ? 0x02ULL : 0ULL);
+    for (uint32_t idx = 0u; idx < page_cnt; idx++) {
+        uint64_t p = start + ((uint64_t)idx << 12);
+        uint64_t *pt = pml4_walk_pt(cr3_root, p, true);
+        if (!pt) return -1;
+        uint32_t i1 = (uint32_t)((p >> 12) & 0x1FFu);
+        pt[i1] = ((uint64_t)pages[idx] & 0x000FFFFFFFFFF000ULL) | leaf_flags;
+    }
+    return 0;
+}
+
+/* mode: 0 = mark PROT_NONE (keep phys), 1 = unmap + free_frames, 2 = unmap without freeing frames */
+static void pml4_unmap_range(uint64_t cr3_root, uint64_t va, uint64_t len, int mode) {
     uint64_t *pml4 = (uint64_t *)(uintptr_t)(uint32_t)(cr3_root & ~0xFFFULL);
     if (!pml4 || len == 0ULL) return;
     uint64_t start = va & ~0xFFFULL;
@@ -599,13 +656,15 @@ static void pml4_unmap_range(uint64_t cr3_root, uint64_t va, uint64_t len, bool 
         uint64_t *pt = (uint64_t *)(uintptr_t)(uint32_t)(pd[i2] & 0x000FFFFFFFFFF000ULL);
         uint32_t i1 = (uint32_t)((p >> 12) & 0x1FFu);
         if (pt[i1] & 1ULL) {
-            if (free_frames) {
+            if (mode == 1) {
                 memory_page_free((void *)(uintptr_t)(uint32_t)(pt[i1] & 0x000FFFFFFFFFF000ULL));
+                pt[i1] = 0ULL;
+            } else if (mode == 2) {
                 pt[i1] = 0ULL;
             } else {
                 pt[i1] = (pt[i1] & 0x000FFFFFFFFFF000ULL) | 1ULL;
             }
-        } else if (pt[i1] & 0x200ULL) {
+        } else if ((pt[i1] & 0x200ULL) && mode != 0) {
             pt[i1] = 0ULL;
         }
     }
@@ -815,11 +874,56 @@ static void kmm_tramp_fn(void *arg) {
     } else if (q->op == 18) {
         q->ret_int = pml4_commit_range(saved_root, q->va64, q->len64, q->prot, true, true);
     } else if (q->op == 6) {
-        pml4_unmap_range(saved_root, q->va64, q->len64, true);
+        pml4_unmap_range(saved_root, q->va64, q->len64, 1);
         q->ret_int = 0;
     } else if (q->op == 7) {
-        pml4_unmap_range(saved_root, q->va64, q->len64, false);
+        pml4_unmap_range(saved_root, q->va64, q->len64, 0);
         q->ret_int = 0;
+    } else if (q->op == 22) {
+        pml4_unmap_range(saved_root, q->va64, q->len64, 2);
+        q->ret_int = 0;
+    } else if (q->op == 19) {
+        uint32_t allocated = 0u;
+        int rc = (q->pages && q->page_cnt > 0u) ? 0 : -1;
+        while (rc == 0 && allocated < q->page_cnt) {
+            void *frame = memory_page_alloc();
+            if (!frame) {
+                rc = -1;
+                break;
+            }
+            memset(frame, 0, 4096u);
+            q->pages[allocated++] = (uint32_t)(uintptr_t)frame;
+        }
+        if (rc != 0) {
+            for (uint32_t i = 0u; i < allocated; i++) {
+                memory_page_free((void *)(uintptr_t)q->pages[i]);
+                q->pages[i] = 0u;
+            }
+        }
+        q->ret_int = rc;
+    } else if (q->op == 20) {
+        q->ret_int = pml4_map_phys_pages(saved_root, q->va64, q->pages, q->page_cnt, q->prot);
+    } else if (q->op == 21) {
+        int rc = (q->pages && q->page_cnt > 0u) ? 0 : -1;
+        uint32_t done = 0u;
+        while (rc == 0 && done < q->len) {
+            uint32_t pos = q->memfd_off + done;
+            uint32_t pg = pos >> 12;
+            uint32_t pgoff = pos & 4095u;
+            if (pg >= q->page_cnt) { rc = -1; break; }
+            uint32_t step = 4096u - pgoff;
+            if (step > q->len - done) step = q->len - done;
+            uint8_t *mptr = (uint8_t *)(uintptr_t)(q->pages[pg] + pgoff);
+            if (q->flags == 2u) {
+                memset(mptr, 0, step);
+            } else if (q->flags == 0u) {
+                memcpy((uint8_t *)q->buf + done, mptr, step);
+            } else {
+                memcpy(mptr, (const uint8_t *)q->src + done, step);
+            }
+            done += step;
+        }
+        q->ret_int = rc;
     } else if (q->op == 8) {
         pml4_zero_range(saved_root, q->va64, q->len64);
         q->ret_int = 0;
@@ -887,7 +991,8 @@ static void kmm_exec(posix_kmm_req_t *q) {
     while (__atomic_test_and_set(&s_kmm_lock, __ATOMIC_ACQUIRE)) {
         __asm__ volatile("pause" ::: "memory");
     }
-    bool need_tlb_shoot = ((q->op >= 5 && q->op <= 9) || q->op == 16 || q->op == 17 || q->op == 18);
+    bool need_tlb_shoot = ((q->op >= 5 && q->op <= 9) || q->op == 16 || q->op == 17 ||
+                           q->op == 18 || q->op == 20 || q->op == 22);
     uint64_t cur_root = need_tlb_shoot ? arch_mmu_get_root() : 0ULL;
     s_kmm_req = *q;
     posix_call_with_stack32((uint32_t)(uintptr_t)(s_kmm_stack + sizeof(s_kmm_stack)), kmm_tramp_fn, &s_kmm_req);
@@ -1180,15 +1285,45 @@ static void vres_free_range(uint32_t pid, uint64_t base, uint64_t len) {
     spin_unlock(&s_vres_lock);
 }
 
-static void memfd_unmap_region(uint32_t pid, uint64_t uaddr, uint32_t cap) {
-    if (!uaddr || !cap) return;
-    if (uaddr >= 0x200000000ULL) {
-        k_pml4_op(6, uaddr, (uint64_t)cap, 0u);
-        vres_free_range(pid, uaddr, (uint64_t)cap);
-        return;
+static void memfd_free_backing(posix_memfd_t *m) {
+    if (!m) return;
+    if (m->pages) {
+        for (uint32_t i = 0u; i < m->page_cnt; i++) {
+            if (m->pages[i] != 0u) {
+                memory_page_free((void *)(uintptr_t)m->pages[i]);
+            }
+        }
+        kfree(m->pages);
+        m->pages = NULL;
     }
-    process_t *p = process_get_current();
-    k_process_munmap(p, (uint32_t)uaddr, cap);
+    m->page_cnt = 0u;
+    m->page_cap = 0u;
+    m->cap = 0u;
+}
+
+static int k_memfd_alloc_pages(uint32_t *dst_pages, uint32_t count) {
+    if (!dst_pages || count == 0u) return 0;
+    posix_kmm_req_t q = { .op = 19, .pages = dst_pages, .page_cnt = count, .ret_int = -1 };
+    kmm_exec(&q);
+    return q.ret_int;
+}
+
+static int k_memfd_map_pages(uint64_t va, uint32_t *pages, uint32_t page_cnt, uint32_t prot) {
+    if (!va || !pages || page_cnt == 0u) return -1;
+    posix_kmm_req_t q = { .op = 20, .va64 = va, .pages = pages, .page_cnt = page_cnt, .prot = prot, .ret_int = -1 };
+    kmm_exec(&q);
+    return q.ret_int;
+}
+
+static int k_memfd_xfer(posix_memfd_t *m, uint32_t memfd_off, void *buf, const void *src, uint32_t len, uint32_t mode) {
+    if (len == 0u) return 0;
+    if (!m || !m->pages || memfd_off > m->cap || len > m->cap - memfd_off) return -1;
+    posix_kmm_req_t q = {
+        .op = 21, .pages = m->pages, .page_cnt = m->page_cnt,
+        .memfd_off = memfd_off, .buf = buf, .src = src, .len = len, .flags = mode, .ret_int = -1
+    };
+    kmm_exec(&q);
+    return q.ret_int;
 }
 
 static posix_memfd_t *memfd_alloc(void) {
@@ -1211,6 +1346,13 @@ static posix_memfd_t *memfd_alloc(void) {
     return m;
 }
 
+static void memfd_retain(posix_memfd_t *m) {
+    if (!m) return;
+    spin_lock(&m->lock);
+    m->refs++;
+    spin_unlock(&m->lock);
+}
+
 static void memfd_release_ref(posix_memfd_t *m) {
     if (!m) return;
     spin_lock(&m->lock);
@@ -1222,82 +1364,199 @@ static void memfd_release_ref(posix_memfd_t *m) {
             if (s_memfds[i] == m) { s_memfds[i] = NULL; break; }
         }
         spin_unlock(&s_memfds_lock);
-        process_t *cur = process_get_current();
-        uint32_t owner_pid = m->pid ? m->pid : (cur ? cur->pid : 0u);
-        memfd_unmap_region(owner_pid, m->uaddr, m->cap);
-        for (int i = 0; i < m->old_count; i++) {
-            memfd_unmap_region(owner_pid, m->old_uaddrs[i], m->old_caps[i]);
-        }
+        memfd_free_backing(m);
         kfree(m);
     }
 }
 
-static posix_memfd_t *memfd_find_by_addr(uint32_t pid, uint64_t addr) {
-    if (addr == 0ULL) return NULL;
-    spin_lock(&s_memfds_lock);
-    for (int i = 0; i < POSIX_MEMFD_MAX; i++) {
-        posix_memfd_t *m = s_memfds[i];
-        if (!m) continue;
-        if (m->pid && pid && m->pid != pid) continue;
-        if (m->uaddr && addr >= m->uaddr && addr < m->uaddr + m->cap) {
-            spin_unlock(&s_memfds_lock);
-            return m;
-        }
-        for (int k = 0; k < m->old_count; k++) {
-            if (m->old_uaddrs[k] && addr >= m->old_uaddrs[k] && addr < m->old_uaddrs[k] + m->old_caps[k]) {
-                spin_unlock(&s_memfds_lock);
-                return m;
+static int memfd_ensure_cap_locked(posix_memfd_t *m, uint32_t nsz) {
+    if (!m) return -L_EBADF;
+    if (nsz > m->cap) {
+        uint32_t need_pages = (nsz + 4095u) >> 12;
+        if (need_pages > m->page_cap) {
+            uint32_t ncap_pg = (m->page_cap == 0u) ? 16u : m->page_cap;
+            while (ncap_pg < need_pages) {
+                if (ncap_pg > (UINT32_MAX / 2u)) { ncap_pg = need_pages; break; }
+                ncap_pg *= 2u;
             }
+            uint32_t *np = (uint32_t *)kmalloc((size_t)ncap_pg * sizeof(uint32_t));
+            if (!np) return -L_ENOMEM;
+            memset(np, 0, (size_t)ncap_pg * sizeof(uint32_t));
+            if (m->pages && m->page_cnt > 0u) {
+                memcpy(np, m->pages, (size_t)m->page_cnt * sizeof(uint32_t));
+            }
+            uint32_t *old = m->pages;
+            m->pages = np;
+            m->page_cap = ncap_pg;
+            if (old) kfree(old);
         }
+        uint32_t add_cnt = need_pages - m->page_cnt;
+        if (k_memfd_alloc_pages(m->pages + m->page_cnt, add_cnt) < 0) {
+            return -L_ENOMEM;
+        }
+        m->page_cnt = need_pages;
+        m->cap = need_pages << 12;
     }
-    spin_unlock(&s_memfds_lock);
-    return NULL;
+    return 0;
 }
 
 static int memfd_ensure_cap(posix_memfd_t *m, uint32_t nsz) {
     if (!m) return -L_EBADF;
     spin_lock(&m->lock);
-    if (nsz > m->cap) {
-        uint32_t ncap = (nsz + 4095u) & ~4095u;
-        process_t *cur = process_get_current();
-        uint32_t owner_pid = m->pid ? m->pid : (cur ? cur->pid : 0u);
-        uint32_t nu32 = k_process_mmap(cur, 0u, ncap, PROT_READ | PROT_WRITE, 0x22u);
-        if (ncap >= 0x80000u && nu32 != 0u && nu32 != 0xFFFFFFFFu && nu32 >= 0xA8000000u) {
-            /* Keep [0xA8000000..0xBF000000) available for small 32-bit-reachable allocations. */
-            k_process_munmap(cur, nu32, ncap);
-            nu32 = 0u;
-        }
-        uint64_t nu = 0ULL;
-        if (nu32 != 0u && nu32 != 0xFFFFFFFFu) {
-            nu = (uint64_t)nu32;
-            memset((void *)(uintptr_t)nu32, 0, ncap);
-        } else {
-            nu = vres_alloc(owner_pid, (uint64_t)ncap);
-            if (!nu || k_pml4_op(5, nu, (uint64_t)ncap, PROT_READ | PROT_WRITE) < 0) {
-                if (nu) vres_free_range(owner_pid, nu, (uint64_t)ncap);
-                spin_unlock(&m->lock);
-                return -L_ENOMEM;
-            }
-        }
-        if (m->uaddr && m->size > 0u) {
-            uint32_t copy = (m->size < ncap) ? m->size : ncap;
-            if (u_copy_va_to_va(nu, m->uaddr, copy) < 0) {
-                memfd_unmap_region(owner_pid, nu, ncap);
-                spin_unlock(&m->lock);
-                return -L_ENOMEM;
-            }
-        }
-        if (m->uaddr) {
-            if (m->old_count < POSIX_MEMFD_OLD_MAX) {
-                m->old_uaddrs[m->old_count] = m->uaddr;
-                m->old_caps[m->old_count] = m->cap;
-                m->old_count++;
-            }
-        }
-        m->uaddr = nu;
-        m->cap = ncap;
+    int rc = memfd_ensure_cap_locked(m, nsz);
+    spin_unlock(&m->lock);
+    return rc;
+}
+
+static int memfd_set_size(posix_memfd_t *m, uint32_t nsz, bool allow_shrink) {
+    if (!m) return -L_EBADF;
+    spin_lock(&m->lock);
+    int rc = memfd_ensure_cap_locked(m, nsz);
+    if (rc < 0) {
+        spin_unlock(&m->lock);
+        return rc;
+    }
+    if (allow_shrink && nsz < m->size) {
+        k_memfd_xfer(m, nsz, NULL, NULL, m->size - nsz, 2u);
+        m->size = nsz;
+    } else if (nsz > m->size) {
+        m->size = nsz;
     }
     spin_unlock(&m->lock);
+    return 0;
+}
+
+static bool memfd_map_find(uint32_t pid, uint64_t addr, posix_memfd_map_t *out) {
+    if (addr == 0ULL) return false;
+    spin_lock(&s_memfd_maps_lock);
+    for (int i = 0; i < POSIX_MEMFD_MAP_MAX; i++) {
+        posix_memfd_map_t *mp = &s_memfd_maps[i];
+        if (!mp->used || mp->pid != pid) continue;
+        if (addr >= mp->va && addr < mp->va + mp->len) {
+            if (out) {
+                *out = *mp;
+                memfd_retain(out->mfd);
+            }
+            spin_unlock(&s_memfd_maps_lock);
+            return true;
+        }
+    }
+    spin_unlock(&s_memfd_maps_lock);
+    return false;
+}
+
+static bool memfd_maps_unmap_range(uint32_t pid, uint64_t addr, uint64_t len, bool unmap_cur_cr3) {
+    if (len == 0ULL) return false;
+    uint64_t ustart = addr & ~0xFFFULL;
+    uint64_t alen = (len + (addr - ustart) + 0xFFFULL) & ~0xFFFULL;
+    uint64_t uend = (alen > UINT64_MAX - ustart) ? UINT64_MAX : (ustart + alen);
+    bool any = false;
+    typedef struct {
+        uint64_t va;
+        uint64_t len;
+        bool uses_vres;
+        posix_memfd_t *drop_mfd;
+    } unmap_drop_t;
+    unmap_drop_t drops[64];
+    int drop_cnt = 0;
+
+    for (;;) {
+        drop_cnt = 0;
+        spin_lock(&s_memfd_maps_lock);
+        for (int i = 0; i < POSIX_MEMFD_MAP_MAX && drop_cnt < 64; i++) {
+            posix_memfd_map_t *mp = &s_memfd_maps[i];
+            if (!mp->used || mp->pid != pid) continue;
+            uint64_t r0 = mp->va;
+            uint64_t r1 = r0 + mp->len;
+            if (uend <= r0 || ustart >= r1) continue;
+            uint64_t ov0 = (ustart > r0) ? ustart : r0;
+            uint64_t ov1 = (uend < r1) ? uend : r1;
+            any = true;
+
+            unmap_drop_t d = { .va = ov0, .len = ov1 - ov0, .uses_vres = mp->uses_vres, .drop_mfd = NULL };
+            if (ov0 <= r0 && ov1 >= r1) {
+                d.drop_mfd = mp->mfd;
+                mp->used = false;
+                mp->mfd = NULL;
+            } else if (ov0 <= r0) {
+                mp->first_pg += (uint32_t)((ov1 - r0) >> 12);
+                mp->va = ov1;
+                mp->len = r1 - ov1;
+            } else if (ov1 >= r1) {
+                mp->len = ov0 - r0;
+            } else {
+                int free_slot = -1;
+                for (int j = 0; j < POSIX_MEMFD_MAP_MAX; j++) {
+                    if (!s_memfd_maps[j].used) { free_slot = j; break; }
+                }
+                mp->len = ov0 - r0;
+                if (free_slot >= 0) {
+                    s_memfd_maps[free_slot] = *mp;
+                    s_memfd_maps[free_slot].va = ov1;
+                    s_memfd_maps[free_slot].len = r1 - ov1;
+                    s_memfd_maps[free_slot].first_pg = mp->first_pg + (uint32_t)((ov1 - r0) >> 12);
+                    memfd_retain(mp->mfd);
+                }
+            }
+            drops[drop_cnt++] = d;
+        }
+        spin_unlock(&s_memfd_maps_lock);
+        for (int i = 0; i < drop_cnt; i++) {
+            if (unmap_cur_cr3) {
+                k_pml4_op(22, drops[i].va, drops[i].len, 0u);
+            }
+            if (drops[i].uses_vres) {
+                vres_free_range(pid, drops[i].va, drops[i].len);
+            }
+            if (drops[i].drop_mfd) {
+                memfd_release_ref(drops[i].drop_mfd);
+            }
+        }
+        if (drop_cnt < 64) break;
+    }
+    return any;
+}
+
+static void memfd_maps_cleanup_pid(uint32_t pid, bool unmap_cur_cr3) {
+    (void)memfd_maps_unmap_range(pid, 0ULL, 0xFFFFFFFFFFFFF000ULL, unmap_cur_cr3);
+}
+
+static int memfd_map_into_proc(uint32_t pid, posix_memfd_t *m, uint64_t va, bool uses_vres,
+                               uint32_t first_pg, uint32_t pg_cnt, uint32_t ipo_prot) {
+    if (!m || !va || pg_cnt == 0u) return -L_EINVAL;
+    int slot = -1;
+    spin_lock(&s_memfd_maps_lock);
+    for (int i = 0; i < POSIX_MEMFD_MAP_MAX; i++) {
+        if (!s_memfd_maps[i].used) {
+            s_memfd_maps[i].used = true;
+            s_memfd_maps[i].uses_vres = uses_vres;
+            s_memfd_maps[i].pid = pid;
+            s_memfd_maps[i].va = va;
+            s_memfd_maps[i].len = (uint64_t)pg_cnt << 12;
+            s_memfd_maps[i].first_pg = first_pg;
+            s_memfd_maps[i].mfd = m;
+            slot = i;
+            break;
+        }
+    }
+    spin_unlock(&s_memfd_maps_lock);
+    if (slot < 0) return -L_ENOMEM;
+
+    spin_lock(&m->lock);
+    int mrc = -L_EINVAL;
+    if ((uint64_t)first_pg + (uint64_t)pg_cnt <= (uint64_t)m->page_cnt && m->pages) {
+        mrc = (k_memfd_map_pages(va, m->pages + first_pg, pg_cnt, ipo_prot) == 0) ? 0 : -L_ENOMEM;
+    }
+    if (mrc == 0) m->refs++;
+    spin_unlock(&m->lock);
+
+    if (mrc != 0) {
+        spin_lock(&s_memfd_maps_lock);
+        s_memfd_maps[slot].used = false;
+        s_memfd_maps[slot].mfd = NULL;
+        spin_unlock(&s_memfd_maps_lock);
+        return mrc;
+    }
     return 0;
 }
 
@@ -1355,6 +1614,8 @@ typedef struct {
 typedef struct {
     uint32_t pid;
     bool     used;
+    volatile bool exiting;
+    volatile int  exit_code;
     uint32_t exit_esp32;
     uint32_t brk_base;
     uint32_t brk_cur;
@@ -1375,6 +1636,54 @@ static bool s_idt_patched = false;
 static volatile uint32_t s_futex_gen = 0u;
 static posix_unix_listener_t s_unix_listeners[UNIX_MAX_LISTENERS];
 static spinlock_t s_unix_listeners_lock;
+static spinlock_t s_fmap_lock = {0};
+static spinlock_t s_ctids_lock = {0};
+
+static inline bool posix_is_exiting(const posix_proc_t *pp) {
+    process_t *cur = process_get_current();
+    return (pp && __atomic_load_n(&pp->exiting, __ATOMIC_ACQUIRE)) ||
+           (cur && !process_is_running(cur));
+}
+
+static bool posix_fd_snapshot(posix_proc_t *pp, int fd, posix_fd_t *out) {
+    if (!pp || !out || fd < 0 || fd >= POSIX_MAX_FDS) return false;
+    spin_lock(&pp->lock);
+    if (!pp->fds || __atomic_load_n(&pp->exiting, __ATOMIC_ACQUIRE) ||
+        pp->fds[fd].type == FD_NONE || pp->fds[fd].type == FD_RESERVED) {
+        spin_unlock(&pp->lock);
+        return false;
+    }
+    *out = pp->fds[fd];
+    spin_unlock(&pp->lock);
+    return true;
+}
+
+static bool posix_fd_get_memfd(posix_proc_t *pp, int fd, posix_fd_t *out) {
+    if (!pp || !out || fd < 0 || fd >= POSIX_MAX_FDS) return false;
+    spin_lock(&pp->lock);
+    if (!pp->fds || __atomic_load_n(&pp->exiting, __ATOMIC_ACQUIRE) ||
+        pp->fds[fd].type != FD_MEMFD || !pp->fds[fd].mfd) {
+        spin_unlock(&pp->lock);
+        return false;
+    }
+    *out = pp->fds[fd];
+    memfd_retain(out->mfd);
+    spin_unlock(&pp->lock);
+    return true;
+}
+
+static void posix_fd_publish(posix_proc_t *pp, int fd, const posix_fd_t *val) {
+    if (!pp || !val || fd < 0 || fd >= POSIX_MAX_FDS) return;
+    spin_lock(&pp->lock);
+    if (pp->fds) {
+        posix_fd_t tmp = *val;
+        int pub_type = tmp.type;
+        tmp.type = FD_RESERVED;
+        pp->fds[fd] = tmp;
+        __atomic_store_n(&pp->fds[fd].type, pub_type, __ATOMIC_RELEASE);
+    }
+    spin_unlock(&pp->lock);
+}
 
 static posix_pipe_t *alloc_ring_pipe(uint32_t cap) {
     posix_pipe_t *p = (posix_pipe_t *)kmalloc(sizeof(posix_pipe_t));
@@ -1399,8 +1708,9 @@ static posix_unix_sock_t *alloc_unix_sock(posix_pipe_t *rx, posix_pipe_t *tx) {
     return s;
 }
 
-static int64_t pipe_read_nb(posix_pipe_t *p, void *buf, uint64_t count, bool nonblock, bool *peer_closed) {
+static int64_t pipe_read_nb(posix_proc_t *pp, posix_pipe_t *p, void *buf, uint64_t count, bool nonblock, bool *peer_closed) {
     while (1) {
+        if (posix_is_exiting(pp)) return -L_EINTR;
         spin_lock(&p->lock);
         if (p->len > 0) {
             uint32_t n = (count < p->len) ? (uint32_t)count : p->len;
@@ -1497,26 +1807,55 @@ static struct {
 } s_ctids[POSIX_MAX_CTIDS];
 
 static void set_clear_tid(uint32_t pid, uint32_t tid, uint64_t ctid) {
+    spin_lock(&s_ctids_lock);
     for (int i = 0; i < POSIX_MAX_CTIDS; i++) {
-        if (s_ctids[i].pid == pid && s_ctids[i].tid == tid) { s_ctids[i].ctid = ctid; return; }
-    }
-    for (int i = 0; i < POSIX_MAX_CTIDS; i++) {
-        if (s_ctids[i].ctid == 0ULL) { s_ctids[i].pid = pid; s_ctids[i].tid = tid; s_ctids[i].ctid = ctid; return; }
-    }
-}
-
-static void fire_clear_tid(uint32_t pid, uint32_t tid) {
-    for (int i = 0; i < POSIX_MAX_CTIDS; i++) {
-        if (s_ctids[i].pid == pid && s_ctids[i].tid == tid && s_ctids[i].ctid != 0ULL) {
-            uint64_t ctid = s_ctids[i].ctid;
-            s_ctids[i].ctid = 0ULL;
-            s_ctids[i].pid = 0;
-            s_ctids[i].tid = 0;
-            (void)u_atomic_store32(ctid, 0u);
-            __atomic_add_fetch(&s_futex_gen, 1u, __ATOMIC_RELEASE);
+        if (s_ctids[i].pid == pid && s_ctids[i].tid == tid) {
+            s_ctids[i].ctid = ctid;
+            spin_unlock(&s_ctids_lock);
             return;
         }
     }
+    for (int i = 0; i < POSIX_MAX_CTIDS; i++) {
+        if (s_ctids[i].ctid == 0ULL) {
+            s_ctids[i].pid = pid;
+            s_ctids[i].tid = tid;
+            s_ctids[i].ctid = ctid;
+            spin_unlock(&s_ctids_lock);
+            return;
+        }
+    }
+    spin_unlock(&s_ctids_lock);
+}
+
+static void fire_clear_tid(uint32_t pid, uint32_t tid) {
+    uint64_t ctid = 0ULL;
+    spin_lock(&s_ctids_lock);
+    for (int i = 0; i < POSIX_MAX_CTIDS; i++) {
+        if (s_ctids[i].pid == pid && s_ctids[i].tid == tid && s_ctids[i].ctid != 0ULL) {
+            ctid = s_ctids[i].ctid;
+            s_ctids[i].ctid = 0ULL;
+            s_ctids[i].pid = 0;
+            s_ctids[i].tid = 0;
+            break;
+        }
+    }
+    spin_unlock(&s_ctids_lock);
+    if (ctid != 0ULL) {
+        (void)u_atomic_store32(ctid, 0u);
+        __atomic_add_fetch(&s_futex_gen, 1u, __ATOMIC_RELEASE);
+    }
+}
+
+static void clear_ctids_for_pid(uint32_t pid) {
+    spin_lock(&s_ctids_lock);
+    for (int i = 0; i < POSIX_MAX_CTIDS; i++) {
+        if (s_ctids[i].pid == pid) {
+            s_ctids[i].ctid = 0ULL;
+            s_ctids[i].pid = 0;
+            s_ctids[i].tid = 0;
+        }
+    }
+    spin_unlock(&s_ctids_lock);
 }
 
 typedef struct __attribute__((packed)) {
@@ -1566,10 +1905,14 @@ static uint32_t call_ipo_syscall(uint32_t num, uint32_t argc, uint32_t *argv) {
     return fn(num, argc, argv);
 }
 
+static void posix_free_proc_resources_detached(posix_proc_t *pp);
+
 static posix_proc_t *get_posix_proc(void) {
     process_t *p = process_get_current();
     uint32_t pid = p ? p->pid : 0u;
 
+    posix_proc_t stale_copy;
+    bool have_stale = false;
     spin_lock(&s_procs_lock);
     posix_proc_t *free_slot = NULL;
     for (int i = 0; i < POSIX_MAX_PROCS; i++) {
@@ -1577,7 +1920,25 @@ static posix_proc_t *get_posix_proc(void) {
             spin_unlock(&s_procs_lock);
             return &s_procs[i];
         }
+        if (s_procs[i].used && s_procs[i].pid != 0u && s_procs[i].pid != pid &&
+            !process_find_by_pid(s_procs[i].pid)) {
+            if (!have_stale) {
+                stale_copy = s_procs[i];
+                s_procs[i].fds = NULL;
+                s_procs[i].pid = 0u;
+                s_procs[i].used = false;
+                have_stale = true;
+                if (!free_slot) free_slot = &s_procs[i];
+            }
+            continue;
+        }
         if (!s_procs[i].used && !free_slot) free_slot = &s_procs[i];
+    }
+    if (have_stale && free_slot && !free_slot->used) {
+        /* Safe to clean detached stale resources before allocating. */
+        spin_unlock(&s_procs_lock);
+        posix_free_proc_resources_detached(&stale_copy);
+        return get_posix_proc();
     }
     if (!free_slot) {
         spin_unlock(&s_procs_lock);
@@ -1624,17 +1985,24 @@ static void release_fd(posix_proc_t *pp, int fd) {
 
 static void resolve_path(posix_proc_t *pp, int dirfd, const char *in_path, char *out, size_t out_cap) {
     if (!in_path || !in_path[0]) {
+        spin_lock(&pp->lock);
         k_strcpy_s(out, out_cap, pp->cwd);
+        spin_unlock(&pp->lock);
         return;
     }
     if (in_path[0] == '/') {
         k_strcpy_s(out, out_cap, in_path);
         return;
     }
-    const char *base = pp->cwd;
-    if (dirfd >= 0 && dirfd < POSIX_MAX_FDS && pp->fds[dirfd].type != FD_NONE && pp->fds[dirfd].path[0]) {
-        base = pp->fds[dirfd].path;
+    char base[256];
+    spin_lock(&pp->lock);
+    k_strcpy_s(base, sizeof(base), pp->cwd);
+    if (pp->fds && dirfd >= 0 && dirfd < POSIX_MAX_FDS &&
+        pp->fds[dirfd].type != FD_NONE && pp->fds[dirfd].type != FD_RESERVED &&
+        pp->fds[dirfd].path[0]) {
+        k_strcpy_s(base, sizeof(base), pp->fds[dirfd].path);
     }
+    spin_unlock(&pp->lock);
     if (k_strcmp(base, "/") == 0) {
         snprintf(out, out_cap, "/%s", in_path);
     } else {
@@ -1710,6 +2078,8 @@ static bool is_tmp_dir_path(const char *path) {
             k_strcmp(path, "/run") == 0 || k_strcmp(path, "/dev") == 0);
 }
 
+static int64_t memfd_pread_va64(posix_memfd_t *m, uint64_t dst_va, uint64_t cnt, uint64_t off);
+static int64_t memfd_pwrite_va64(posix_memfd_t *m, uint64_t src_va, uint64_t cnt, uint64_t off);
 static int posix_net_bounce_get(posix_proc_t *pp, uint32_t *out_uaddr);
 static void posix_net_bounce_put(posix_proc_t *pp, int slot);
 
@@ -1778,6 +2148,7 @@ static int posix_net_bounce_get(posix_proc_t *pp, uint32_t *out_uaddr) {
     int slot = -1;
     uint32_t u = 0u;
     for (int retry = 0; retry < 64; retry++) {
+        if (posix_is_exiting(pp)) return -1;
         spin_lock(&pp->lock);
         for (int i = 0; i < POSIX_NET_IO_SLOTS; i++) {
             if (!pp->net_io_busy[i]) {
@@ -2024,17 +2395,21 @@ static int64_t sys_open_impl(posix_proc_t *pp, int dirfd, const char *raw_path, 
     int fd = alloc_fd(pp, 0);
     if (fd < 0) return fd;
 
+    posix_fd_t nfd;
+    memset(&nfd, 0, sizeof(nfd));
+
     if (is_tmp_dir_path(path)) {
         int dlen = 0;
         char *dbuf = tmp_build_dir_buf(path, &dlen);
         if (!dbuf) { release_fd(pp, fd); return -L_ENOMEM; }
-        pp->fds[fd].type = FD_DIR;
-        pp->fds[fd].is_dir = true;
-        pp->fds[fd].dir_buf = dbuf;
-        pp->fds[fd].dir_len = dlen;
-        pp->fds[fd].dir_pos = 0;
-        pp->fds[fd].flags = flags;
-        k_strcpy_s(pp->fds[fd].path, sizeof(pp->fds[fd].path), path);
+        nfd.type = FD_DIR;
+        nfd.is_dir = true;
+        nfd.dir_buf = dbuf;
+        nfd.dir_len = dlen;
+        nfd.dir_pos = 0;
+        nfd.flags = flags;
+        k_strcpy_s(nfd.path, sizeof(nfd.path), path);
+        posix_fd_publish(pp, fd, &nfd);
         return fd;
     }
 
@@ -2050,13 +2425,14 @@ static int64_t sys_open_impl(posix_proc_t *pp, int dirfd, const char *raw_path, 
             int dlen = 0;
             char *dbuf = tmp_build_dir_buf(path, &dlen);
             if (!dbuf) { release_fd(pp, fd); return -L_ENOMEM; }
-            pp->fds[fd].type = FD_DIR;
-            pp->fds[fd].is_dir = true;
-            pp->fds[fd].dir_buf = dbuf;
-            pp->fds[fd].dir_len = dlen;
-            pp->fds[fd].dir_pos = 0;
-            pp->fds[fd].flags = flags;
-            k_strcpy_s(pp->fds[fd].path, sizeof(pp->fds[fd].path), path);
+            nfd.type = FD_DIR;
+            nfd.is_dir = true;
+            nfd.dir_buf = dbuf;
+            nfd.dir_len = dlen;
+            nfd.dir_pos = 0;
+            nfd.flags = flags;
+            k_strcpy_s(nfd.path, sizeof(nfd.path), path);
+            posix_fd_publish(pp, fd, &nfd);
             return fd;
         }
         if (te && (flags & 0100 /* O_CREAT */) && (flags & 0200 /* O_EXCL */)) {
@@ -2079,16 +2455,21 @@ static int64_t sys_open_impl(posix_proc_t *pp, int dirfd, const char *raw_path, 
             te->mfd = m;
         }
         if (te && te->mfd) {
-            if (flags & 01000 /* O_TRUNC */) te->mfd->size = 0;
+            bool do_trunc = (flags & 01000 /* O_TRUNC */) != 0;
             spin_lock(&te->mfd->lock);
             te->mfd->refs++;
+            uint32_t msz = do_trunc ? 0u : te->mfd->size;
             spin_unlock(&te->mfd->lock);
-            pp->fds[fd].type = FD_MEMFD;
-            pp->fds[fd].mfd = te->mfd;
-            pp->fds[fd].offset = (flags & 02000 /* O_APPEND */) ? te->mfd->size : 0;
-            pp->fds[fd].flags = flags;
-            k_strcpy_s(pp->fds[fd].path, sizeof(pp->fds[fd].path), path);
+            nfd.type = FD_MEMFD;
+            nfd.mfd = te->mfd;
+            nfd.offset = (flags & 02000 /* O_APPEND */) ? msz : 0;
+            nfd.flags = flags;
+            k_strcpy_s(nfd.path, sizeof(nfd.path), path);
             spin_unlock(&s_tmp_lock);
+            if (do_trunc) {
+                (void)memfd_set_size(nfd.mfd, 0u, true);
+            }
+            posix_fd_publish(pp, fd, &nfd);
             return fd;
         }
         spin_unlock(&s_tmp_lock);
@@ -2101,16 +2482,18 @@ static int64_t sys_open_impl(posix_proc_t *pp, int dirfd, const char *raw_path, 
         const char *dp = path + 14;
         if (*dp >= '0' && *dp <= '9') {
             while (*dp >= '0' && *dp <= '9') { qfd = qfd * 10 + (*dp - '0'); dp++; }
-            if (*dp == '\0' && qfd >= 0 && qfd < POSIX_MAX_FDS && pp->fds[qfd].type == FD_MEMFD && pp->fds[qfd].mfd) {
-                posix_memfd_t *m = pp->fds[qfd].mfd;
+            posix_fd_t qsnap;
+            if (*dp == '\0' && posix_fd_snapshot(pp, qfd, &qsnap) && qsnap.type == FD_MEMFD && qsnap.mfd) {
+                posix_memfd_t *m = qsnap.mfd;
                 spin_lock(&m->lock);
                 m->refs++;
                 spin_unlock(&m->lock);
-                pp->fds[fd].type = FD_MEMFD;
-                pp->fds[fd].mfd = m;
-                pp->fds[fd].offset = 0;
-                pp->fds[fd].flags = flags;
-                k_strcpy_s(pp->fds[fd].path, sizeof(pp->fds[fd].path), pp->fds[qfd].path);
+                nfd.type = FD_MEMFD;
+                nfd.mfd = m;
+                nfd.offset = 0;
+                nfd.flags = flags;
+                k_strcpy_s(nfd.path, sizeof(nfd.path), qsnap.path);
+                posix_fd_publish(pp, fd, &nfd);
                 return fd;
             }
         }
@@ -2119,21 +2502,24 @@ static int64_t sys_open_impl(posix_proc_t *pp, int dirfd, const char *raw_path, 
     }
 
     if (k_strcmp(path, "/dev/null") == 0) {
-        pp->fds[fd].type = FD_DEVNULL;
-        pp->fds[fd].flags = flags;
-        k_strcpy_s(pp->fds[fd].path, sizeof(pp->fds[fd].path), path);
+        nfd.type = FD_DEVNULL;
+        nfd.flags = flags;
+        k_strcpy_s(nfd.path, sizeof(nfd.path), path);
+        posix_fd_publish(pp, fd, &nfd);
         return fd;
     }
     if (k_strcmp(path, "/dev/zero") == 0) {
-        pp->fds[fd].type = FD_DEVZERO;
-        pp->fds[fd].flags = flags;
-        k_strcpy_s(pp->fds[fd].path, sizeof(pp->fds[fd].path), path);
+        nfd.type = FD_DEVZERO;
+        nfd.flags = flags;
+        k_strcpy_s(nfd.path, sizeof(nfd.path), path);
+        posix_fd_publish(pp, fd, &nfd);
         return fd;
     }
     if (k_strcmp(path, "/dev/urandom") == 0 || k_strcmp(path, "/dev/random") == 0) {
-        pp->fds[fd].type = FD_DEVRAND;
-        pp->fds[fd].flags = flags;
-        k_strcpy_s(pp->fds[fd].path, sizeof(pp->fds[fd].path), path);
+        nfd.type = FD_DEVRAND;
+        nfd.flags = flags;
+        k_strcpy_s(nfd.path, sizeof(nfd.path), path);
+        posix_fd_publish(pp, fd, &nfd);
         return fd;
     }
 
@@ -2145,13 +2531,14 @@ static int64_t sys_open_impl(posix_proc_t *pp, int dirfd, const char *raw_path, 
         if (!dbuf) { release_fd(pp, fd); return -L_ENOMEM; }
         int dlen = ipo_fs_list_dir(path, dbuf, 8192);
         if (dlen < 0) { kfree(dbuf); release_fd(pp, fd); return -L_ENOENT; }
-        pp->fds[fd].type = FD_DIR;
-        pp->fds[fd].is_dir = true;
-        pp->fds[fd].dir_buf = dbuf;
-        pp->fds[fd].dir_len = dlen;
-        pp->fds[fd].dir_pos = 0;
-        pp->fds[fd].flags = flags;
-        k_strcpy_s(pp->fds[fd].path, sizeof(pp->fds[fd].path), path);
+        nfd.type = FD_DIR;
+        nfd.is_dir = true;
+        nfd.dir_buf = dbuf;
+        nfd.dir_len = dlen;
+        nfd.dir_pos = 0;
+        nfd.flags = flags;
+        k_strcpy_s(nfd.path, sizeof(nfd.path), path);
+        posix_fd_publish(pp, fd, &nfd);
         return fd;
     }
 
@@ -2169,18 +2556,20 @@ static int64_t sys_open_impl(posix_proc_t *pp, int dirfd, const char *raw_path, 
     int kfd = ipo_fs_open(path);
     if (kfd < 0) { serial_printf("[posix] open fail %s\n", path); release_fd(pp, fd); return -L_ENOENT; }
 
-    pp->fds[fd].type = FD_FILE;
-    pp->fds[fd].ipo_fd = kfd;
-    pp->fds[fd].offset = (flags & 02000 /* O_APPEND */) ? st.size : 0;
-    pp->fds[fd].size = st.size;
-    pp->fds[fd].flags = flags;
-    k_strcpy_s(pp->fds[fd].path, sizeof(pp->fds[fd].path), path);
+    nfd.type = FD_FILE;
+    nfd.ipo_fd = kfd;
+    nfd.offset = (flags & 02000 /* O_APPEND */) ? st.size : 0;
+    nfd.size = st.size;
+    nfd.flags = flags;
+    k_strcpy_s(nfd.path, sizeof(nfd.path), path);
+    posix_fd_publish(pp, fd, &nfd);
     return fd;
 }
 
 static int64_t sys_read_impl(posix_proc_t *pp, int fd, void *buf, uint64_t count) {
-    if (fd < 0 || fd >= POSIX_MAX_FDS || pp->fds[fd].type == FD_NONE) return -L_EBADF;
-    posix_fd_t *f = &pp->fds[fd];
+    posix_fd_t snap;
+    if (!posix_fd_snapshot(pp, fd, &snap)) return -L_EBADF;
+    posix_fd_t *f = &snap;
     if (count == 0) return 0;
 
     switch (f->type) {
@@ -2219,12 +2608,17 @@ static int64_t sys_read_impl(posix_proc_t *pp, int fd, void *buf, uint64_t count
         uint32_t to_read = (count > avail) ? (uint32_t)avail : (uint32_t)count;
         int r = ipo_fs_read(f->ipo_fd, buf, to_read, f->offset);
         if (r < 0) return -L_EIO;
-        f->offset += (uint64_t)r;
+        spin_lock(&pp->lock);
+        if (pp->fds && pp->fds[fd].type == FD_FILE && pp->fds[fd].ipo_fd == f->ipo_fd) {
+            pp->fds[fd].offset = f->offset + (uint64_t)r;
+        }
+        spin_unlock(&pp->lock);
         return (int64_t)r;
     }
     case FD_PIPE_RD: {
         posix_pipe_t *p = f->pipe;
         while (1) {
+            if (posix_is_exiting(pp)) return -L_EINTR;
             spin_lock(&p->lock);
             if (p->len > 0) {
                 uint32_t n = (count < p->len) ? (uint32_t)count : p->len;
@@ -2276,6 +2670,7 @@ static int64_t sys_read_impl(posix_proc_t *pp, int fd, void *buf, uint64_t count
         if (count < 8) return -L_EINVAL;
         posix_eventfd_t *e = f->efd;
         while (1) {
+            if (posix_is_exiting(pp)) return -L_EINTR;
             spin_lock(&e->lock);
             if (e->counter > 0) {
                 uint64_t v = e->counter;
@@ -2290,19 +2685,24 @@ static int64_t sys_read_impl(posix_proc_t *pp, int fd, void *buf, uint64_t count
         }
     }
     case FD_MEMFD: {
-        posix_memfd_t *m = f->mfd;
-        if (!m || !m->uaddr || f->offset >= m->size) return 0;
-        uint64_t avail = m->size - f->offset;
-        uint32_t n = (count > avail) ? (uint32_t)avail : (uint32_t)count;
-        if (u_copy_in(buf, m->uaddr + f->offset, n) < 0) return -L_EFAULT;
-        f->offset += n;
-        return (int64_t)n;
+        posix_fd_t ms;
+        if (!posix_fd_get_memfd(pp, fd, &ms)) return 0;
+        int64_t n = memfd_pread_va64(ms.mfd, (uint64_t)(uintptr_t)buf, count, f->offset);
+        if (n > 0) {
+            spin_lock(&pp->lock);
+            if (pp->fds && pp->fds[fd].type == FD_MEMFD && pp->fds[fd].mfd == ms.mfd) {
+                pp->fds[fd].offset = f->offset + (uint64_t)n;
+            }
+            spin_unlock(&pp->lock);
+        }
+        memfd_release_ref(ms.mfd);
+        return n;
     }
     case FD_UNIX_SOCK: {
         posix_unix_sock_t *us = f->usock;
         if (!us || !us->rx) return -L_EINVAL;
         bool pclosed = us->peer ? us->peer->closed : true;
-        return pipe_read_nb(us->rx, buf, count, (f->flags & 04000) != 0, &pclosed);
+        return pipe_read_nb(pp, us->rx, buf, count, (f->flags & 04000) != 0, &pclosed);
     }
     default:
         return -L_EBADF;
@@ -2310,8 +2710,9 @@ static int64_t sys_read_impl(posix_proc_t *pp, int fd, void *buf, uint64_t count
 }
 
 static int64_t sys_write_impl(posix_proc_t *pp, int fd, const void *buf, uint64_t count) {
-    if (fd < 0 || fd >= POSIX_MAX_FDS || pp->fds[fd].type == FD_NONE) return -L_EBADF;
-    posix_fd_t *f = &pp->fds[fd];
+    posix_fd_t snap;
+    if (!posix_fd_snapshot(pp, fd, &snap)) return -L_EBADF;
+    posix_fd_t *f = &snap;
     if (count == 0) return 0;
 
     switch (f->type) {
@@ -2342,8 +2743,14 @@ static int64_t sys_write_impl(posix_proc_t *pp, int fd, const void *buf, uint64_
     case FD_FILE: {
         int w = ipo_fs_write(f->ipo_fd, buf, (uint32_t)count, f->offset);
         if (w < 0) return -L_EIO;
-        f->offset += (uint64_t)w;
-        if (f->offset > f->size) f->size = (uint32_t)f->offset;
+        spin_lock(&pp->lock);
+        if (pp->fds && pp->fds[fd].type == FD_FILE && pp->fds[fd].ipo_fd == f->ipo_fd) {
+            pp->fds[fd].offset = f->offset + (uint64_t)w;
+            if (pp->fds[fd].offset > pp->fds[fd].size) {
+                pp->fds[fd].size = (uint32_t)pp->fds[fd].offset;
+            }
+        }
+        spin_unlock(&pp->lock);
         return (int64_t)w;
     }
     case FD_PIPE_WR: {
@@ -2374,8 +2781,17 @@ static int64_t sys_write_impl(posix_proc_t *pp, int fd, const void *buf, uint64_
         if (r < 0) return -L_EAGAIN;
         return (int64_t)r;
     }
-    case FD_UDP_DNS:
-        return udp_dns_process(f, (const uint8_t *)buf, (size_t)count);
+    case FD_UDP_DNS: {
+        int64_t wr = udp_dns_process(f, (const uint8_t *)buf, (size_t)count);
+        if (f->sock_err != 0) {
+            spin_lock(&pp->lock);
+            if (pp->fds && pp->fds[fd].type == FD_UDP_DNS) {
+                pp->fds[fd].sock_err = f->sock_err;
+            }
+            spin_unlock(&pp->lock);
+        }
+        return wr;
+    }
     case FD_EVENTFD: {
         if (count < 8) return -L_EINVAL;
         uint64_t val = *(const uint64_t *)buf;
@@ -2385,21 +2801,18 @@ static int64_t sys_write_impl(posix_proc_t *pp, int fd, const void *buf, uint64_
         return 8;
     }
     case FD_MEMFD: {
-        posix_memfd_t *m = f->mfd;
-        if (!m) return -L_EBADF;
-        uint64_t end = f->offset + count;
-        if (end > 0x20000000ULL) return -L_ENOMEM;
-        if ((uint32_t)end > m->cap) {
-            int rc = memfd_ensure_cap(m, (uint32_t)end);
-            if (rc < 0) return rc;
+        posix_fd_t ms;
+        if (!posix_fd_get_memfd(pp, fd, &ms)) return -L_EBADF;
+        int64_t n = memfd_pwrite_va64(ms.mfd, (uint64_t)(uintptr_t)buf, count, f->offset);
+        if (n > 0) {
+            spin_lock(&pp->lock);
+            if (pp->fds && pp->fds[fd].type == FD_MEMFD && pp->fds[fd].mfd == ms.mfd) {
+                pp->fds[fd].offset = f->offset + (uint64_t)n;
+            }
+            spin_unlock(&pp->lock);
         }
-        if (f->offset > m->size) {
-            if (u_zero_va(m->uaddr + m->size, (size_t)(f->offset - m->size)) < 0) return -L_EFAULT;
-        }
-        if (u_copy_out(m->uaddr + f->offset, buf, (size_t)count) < 0) return -L_EFAULT;
-        f->offset = end;
-        if (end > m->size) m->size = (uint32_t)end;
-        return (int64_t)count;
+        memfd_release_ref(ms.mfd);
+        return n;
     }
     case FD_UNIX_SOCK: {
         posix_unix_sock_t *us = f->usock;
@@ -2419,6 +2832,19 @@ static int64_t sys_open_u64(posix_proc_t *pp, int dirfd, uint64_t raw_path_va, i
 
 static int64_t sys_read_u64(posix_proc_t *pp, int fd, uint64_t buf_va, uint64_t count) {
     if (count == 0ULL) return sys_read_impl(pp, fd, NULL, 0ULL);
+    posix_fd_t ms;
+    if (posix_fd_get_memfd(pp, fd, &ms)) {
+        int64_t n = memfd_pread_va64(ms.mfd, buf_va, count, ms.offset);
+        if (n > 0) {
+            spin_lock(&pp->lock);
+            if (pp->fds && pp->fds[fd].type == FD_MEMFD && pp->fds[fd].mfd == ms.mfd) {
+                pp->fds[fd].offset = ms.offset + (uint64_t)n;
+            }
+            spin_unlock(&pp->lock);
+        }
+        memfd_release_ref(ms.mfd);
+        return n;
+    }
     if (u_va_is_lo32(buf_va, (count > 0xFFFFFFFFULL) ? 0xFFFFFFFFu : (size_t)count)) {
         return sys_read_impl(pp, fd, (void *)(uintptr_t)buf_va, count);
     }
@@ -2437,6 +2863,19 @@ static int64_t sys_read_u64(posix_proc_t *pp, int fd, uint64_t buf_va, uint64_t 
 
 static int64_t sys_write_u64(posix_proc_t *pp, int fd, uint64_t buf_va, uint64_t count) {
     if (count == 0ULL) return sys_write_impl(pp, fd, NULL, 0ULL);
+    posix_fd_t ms;
+    if (posix_fd_get_memfd(pp, fd, &ms)) {
+        int64_t n = memfd_pwrite_va64(ms.mfd, buf_va, count, ms.offset);
+        if (n > 0) {
+            spin_lock(&pp->lock);
+            if (pp->fds && pp->fds[fd].type == FD_MEMFD && pp->fds[fd].mfd == ms.mfd) {
+                pp->fds[fd].offset = ms.offset + (uint64_t)n;
+            }
+            spin_unlock(&pp->lock);
+        }
+        memfd_release_ref(ms.mfd);
+        return n;
+    }
     if (u_va_is_lo32(buf_va, (count > 0xFFFFFFFFULL) ? 0xFFFFFFFFu : (size_t)count)) {
         return sys_write_impl(pp, fd, (const void *)(uintptr_t)buf_va, count);
     }
@@ -2484,9 +2923,9 @@ static bool posix_ipo_fd_is_shared(const posix_proc_t *pp, int skip_fd, int type
 }
 
 static int64_t sys_close_impl(posix_proc_t *pp, int fd) {
-    if (fd < 0 || fd >= POSIX_MAX_FDS) return -L_EBADF;
+    if (!pp || fd < 0 || fd >= POSIX_MAX_FDS) return -L_EBADF;
     spin_lock(&pp->lock);
-    if (pp->fds[fd].type == FD_NONE) {
+    if (!pp->fds || pp->fds[fd].type == FD_NONE || pp->fds[fd].type == FD_RESERVED) {
         spin_unlock(&pp->lock);
         return -L_EBADF;
     }
@@ -2532,6 +2971,10 @@ static int64_t sys_close_impl(posix_proc_t *pp, int fd) {
         memfd_release_ref(f->mfd);
     } else if (f->type == FD_UNIX_SOCK && f->usock) {
         posix_unix_sock_t *us = f->usock;
+        posix_unix_sock_t *peer_to_free = NULL;
+        posix_unix_sock_t *self_to_free = NULL;
+        posix_pipe_t *rx_to_free = NULL, *tx_to_free = NULL;
+        spin_lock(&s_unix_close_lock);
         spin_lock(&us->lock);
         int rem = --us->refs;
         if (rem <= 0) us->closed = true;
@@ -2540,11 +2983,20 @@ static int64_t sys_close_impl(posix_proc_t *pp, int fd) {
             if (us->rx) { spin_lock(&us->rx->lock); us->rx->readers--; spin_unlock(&us->rx->lock); }
             if (us->tx) { spin_lock(&us->tx->lock); us->tx->writers--; spin_unlock(&us->tx->lock); }
             if (us->peer && us->peer->closed) {
-                free_ring_pipe(us->rx);
-                free_ring_pipe(us->tx);
-                kfree(us->peer);
-                kfree(us);
+                rx_to_free = us->rx;
+                tx_to_free = us->tx;
+                peer_to_free = us->peer;
+                self_to_free = us;
+                us->peer->peer = NULL;
+                us->peer = NULL;
             }
+        }
+        spin_unlock(&s_unix_close_lock);
+        if (self_to_free) {
+            free_ring_pipe(rx_to_free);
+            free_ring_pipe(tx_to_free);
+            kfree(peer_to_free);
+            kfree(self_to_free);
         }
     } else if (f->type == FD_UNIX_LISTENER && f->ulist) {
         f->ulist->used = false;
@@ -2567,12 +3019,24 @@ static int s_fmap_next = 0;
 static void fmap_cache_invalidate(uint32_t pid, uint32_t addr, uint32_t len) {
     if (len == 0u) return;
     uint64_t a0 = addr, a1 = (uint64_t)addr + len;
+    spin_lock(&s_fmap_lock);
     for (int i = 0; i < POSIX_FMAP_CACHE_MAX; i++) {
         if (!s_fmap_cache[i].used || s_fmap_cache[i].pid != pid) continue;
         uint64_t c0 = s_fmap_cache[i].vaddr;
         uint64_t c1 = c0 + s_fmap_cache[i].len;
         if (a0 < c1 && a1 > c0) s_fmap_cache[i].used = false;
     }
+    spin_unlock(&s_fmap_lock);
+}
+
+static void fmap_cache_invalidate_pid(uint32_t pid) {
+    spin_lock(&s_fmap_lock);
+    for (int i = 0; i < POSIX_FMAP_CACHE_MAX; i++) {
+        if (s_fmap_cache[i].used && s_fmap_cache[i].pid == pid) {
+            s_fmap_cache[i].used = false;
+        }
+    }
+    spin_unlock(&s_fmap_lock);
 }
 
 static int64_t sys_mmap_impl(posix_proc_t *pp, uint64_t addr, uint64_t len, uint64_t prot, uint64_t flags, int64_t fd, uint64_t off) {
@@ -2609,42 +3073,123 @@ static int64_t sys_mmap_impl(posix_proc_t *pp, uint64_t addr, uint64_t len, uint
         return (int64_t)vbase;
     }
     if (len > 0x20000000ULL) return -L_ENOMEM;
-    if (!(flags & 0x20u /* MAP_ANONYMOUS */) && fd >= 0 && fd < POSIX_MAX_FDS && pp->fds[fd].type == FD_MEMFD) {
-        posix_memfd_t *m = pp->fds[fd].mfd;
-        if (m) {
-            uint64_t need = off + len;
-            if (need <= 0x20000000ULL) {
-                if (need > m->cap) {
-                    int rc = memfd_ensure_cap(m, (uint32_t)need);
-                    if (rc < 0) return rc;
-                }
-                if (flags & 0x02u /* MAP_PRIVATE */) {
-                    process_t *cur = process_get_current();
-                    uint64_t priv = (uint64_t)k_process_mmap(cur, 0u, (uint32_t)len, PROT_READ | PROT_WRITE, 0x22u);
-                    if (len >= 0x80000ULL && priv != 0ULL && priv != 0xFFFFFFFFULL && priv >= 0xA8000000ULL) {
-                        k_process_munmap(cur, (uint32_t)priv, (uint32_t)len);
-                        priv = 0ULL;
-                    }
-                    if (priv == 0ULL || priv == 0xFFFFFFFFULL) {
-                        priv = vres_alloc(pp->pid, len);
-                        if (!priv || k_pml4_op(5, priv, len, PROT_READ | PROT_WRITE) < 0) {
-                            if (priv) vres_free_range(pp->pid, priv, len);
-                            return -L_ENOMEM;
-                        }
-                    }
-                    if (m->uaddr && off < m->size) {
-                        uint64_t avail = m->size - off;
-                        uint32_t copy = (len < avail) ? (uint32_t)len : (uint32_t)avail;
-                        if (u_copy_va_to_va(priv, m->uaddr + off, copy) < 0) return -L_ENOMEM;
-                    }
-                    return (int64_t)priv;
-                }
-                spin_lock(&m->lock);
-                m->refs++;
-                spin_unlock(&m->lock);
-                return (int64_t)(m->uaddr + off);
-            }
+    posix_fd_t map_f;
+    bool has_map_fd = false;
+    if (!(flags & 0x20u /* MAP_ANONYMOUS */)) {
+        if (posix_fd_get_memfd(pp, (int)fd, &map_f)) {
+            has_map_fd = true;
+        } else {
+            has_map_fd = posix_fd_snapshot(pp, (int)fd, &map_f);
         }
+    }
+    if (has_map_fd && map_f.type == FD_MEMFD) {
+        posix_memfd_t *m = map_f.mfd;
+        if (off & 0xFFFULL) {
+            memfd_release_ref(m);
+            return -L_EINVAL;
+        }
+        uint64_t aligned_len = (len + 0xFFFULL) & ~0xFFFULL;
+        if (aligned_len == 0ULL || off > 0x20000000ULL || aligned_len > 0x20000000ULL - off) {
+            memfd_release_ref(m);
+            return -L_ENOMEM;
+        }
+        if (flags & 0x02u /* MAP_PRIVATE */) {
+            process_t *cur = process_get_current();
+            flush_deferred_unmaps(cur);
+            bool used_vres = false;
+            uint64_t priv = 0ULL;
+            if ((flags & 0x10u /* MAP_FIXED */) && addr >= 0x10000ULL) {
+                if (addr >= 0x200000000ULL) {
+                    (void)memfd_maps_unmap_range(pp->pid, addr, aligned_len, true);
+                    if (k_pml4_op(5, addr, aligned_len, PROT_READ | PROT_WRITE) < 0) {
+                        memfd_release_ref(m);
+                        return -L_ENOMEM;
+                    }
+                    priv = addr;
+                } else {
+                    (void)memfd_maps_unmap_range(pp->pid, addr, aligned_len, true);
+                    priv = (uint64_t)k_process_mmap(cur, (uint32_t)addr, (uint32_t)aligned_len, PROT_READ | PROT_WRITE, 0x32u);
+                    if (priv == 0ULL || priv == 0xFFFFFFFFULL) {
+                        memfd_release_ref(m);
+                        return -L_ENOMEM;
+                    }
+                }
+            } else {
+                priv = (uint64_t)k_process_mmap(cur, 0u, (uint32_t)aligned_len, PROT_READ | PROT_WRITE, 0x22u);
+                if (aligned_len >= 0x80000ULL && priv != 0ULL && priv != 0xFFFFFFFFULL && priv >= 0xA8000000ULL) {
+                    k_process_munmap(cur, (uint32_t)priv, (uint32_t)aligned_len);
+                    priv = 0ULL;
+                }
+                if (priv == 0ULL || priv == 0xFFFFFFFFULL) {
+                    priv = vres_alloc(pp->pid, aligned_len);
+                    if (!priv || k_pml4_op(5, priv, aligned_len, PROT_READ | PROT_WRITE) < 0) {
+                        if (priv) vres_free_range(pp->pid, priv, aligned_len);
+                        memfd_release_ref(m);
+                        return -L_ENOMEM;
+                    }
+                    used_vres = true;
+                }
+            }
+            spin_lock(&m->lock);
+            uint32_t msz = m->size;
+            spin_unlock(&m->lock);
+            if (off < (uint64_t)msz) {
+                uint64_t avail = (uint64_t)msz - off;
+                uint64_t copy = (len < avail) ? len : avail;
+                if (copy > 0ULL && memfd_pread_va64(m, priv, copy, off) < 0) {
+                    if (priv >= 0x200000000ULL) {
+                        k_pml4_op(6, priv, aligned_len, 0u);
+                        if (used_vres) vres_free_range(pp->pid, priv, aligned_len);
+                    } else {
+                        k_process_munmap(cur, (uint32_t)priv, (uint32_t)aligned_len);
+                    }
+                    memfd_release_ref(m);
+                    return -L_ENOMEM;
+                }
+            }
+            memfd_release_ref(m);
+            return (int64_t)priv;
+        }
+        uint32_t need = (uint32_t)(off + aligned_len);
+        int rc = memfd_ensure_cap(m, need);
+        if (rc < 0) {
+            memfd_release_ref(m);
+            return rc;
+        }
+        process_t *cur = process_get_current();
+        flush_deferred_unmaps(cur);
+        uint32_t mprot = 0u;
+        if (prot & 1u) mprot |= PROT_READ;
+        if (prot & 2u) mprot |= PROT_WRITE;
+        if (prot & 4u) mprot |= PROT_EXEC;
+        if (mprot == 0u) mprot = PROT_READ;
+        uint32_t first_pg = (uint32_t)(off >> 12);
+        uint32_t pg_cnt = (uint32_t)(aligned_len >> 12);
+        uint64_t mapped_va = 0ULL;
+        bool uses_vres = false;
+        if ((flags & 0x10u /* MAP_FIXED */) && addr >= 0x10000ULL) {
+            (void)memfd_maps_unmap_range(pp->pid, addr, aligned_len, true);
+            if (addr >= 0x200000000ULL) {
+                k_pml4_op(6, addr, aligned_len, 0u);
+            } else {
+                k_process_munmap(cur, (uint32_t)addr, (uint32_t)aligned_len);
+            }
+            mapped_va = addr;
+        } else {
+            mapped_va = vres_alloc(pp->pid, aligned_len);
+            if (!mapped_va) {
+                memfd_release_ref(m);
+                return -L_ENOMEM;
+            }
+            uses_vres = true;
+        }
+        rc = memfd_map_into_proc(pp->pid, m, mapped_va, uses_vres, first_pg, pg_cnt, mprot);
+        memfd_release_ref(m);
+        if (rc < 0) {
+            if (uses_vres) vres_free_range(pp->pid, mapped_va, aligned_len);
+            return rc;
+        }
+        return (int64_t)mapped_va;
     }
     process_t *p = process_get_current();
     flush_deferred_unmaps(p);
@@ -2654,19 +3199,25 @@ static int64_t sys_mmap_impl(posix_proc_t *pp, uint64_t addr, uint64_t len, uint
     if (prot & 4u) ipo_prot |= PROT_EXEC;
 
     /* Fast path: MAP_FIXED file segment overlapping an existing MAP_PRIVATE read of the same file */
-    if ((flags & 0x10u /* MAP_FIXED */) && !(flags & 0x20u /* MAP_ANONYMOUS */) &&
-        fd >= 0 && fd < POSIX_MAX_FDS && pp->fds[fd].type == FD_FILE &&
+    if ((flags & 0x10u /* MAP_FIXED */) && has_map_fd && map_f.type == FD_FILE &&
         addr >= 0x40000000ULL && addr + len <= 0xBF000000ULL) {
         uint32_t hint32 = (uint32_t)addr;
+        bool cache_hit = false;
+        spin_lock(&s_fmap_lock);
         for (int i = 0; i < POSIX_FMAP_CACHE_MAX; i++) {
             posix_fmap_cache_t *c = &s_fmap_cache[i];
             if (!c->used || c->pid != pp->pid) continue;
             if (hint32 >= c->vaddr && (uint64_t)hint32 + len <= (uint64_t)c->vaddr + c->len &&
                 off == c->off + (uint64_t)(hint32 - c->vaddr) &&
-                k_strcmp(c->path, pp->fds[fd].path) == 0) {
-                k_process_mprotect(p, hint32, (uint32_t)len, ipo_prot ? ipo_prot : PROT_READ);
-                return (int64_t)(uint64_t)hint32;
+                k_strcmp(c->path, map_f.path) == 0) {
+                cache_hit = true;
+                break;
             }
+        }
+        spin_unlock(&s_fmap_lock);
+        if (cache_hit) {
+            k_process_mprotect(p, hint32, (uint32_t)len, ipo_prot ? ipo_prot : PROT_READ);
+            return (int64_t)(uint64_t)hint32;
         }
     }
 
@@ -2709,14 +3260,14 @@ static int64_t sys_mmap_impl(posix_proc_t *pp, uint64_t addr, uint64_t len, uint
         return -L_ENOMEM;
     }
 
-    if (!(flags & 0x20u /* MAP_ANONYMOUS */) && fd >= 0 && fd < POSIX_MAX_FDS && pp->fds[fd].type == FD_FILE) {
-        uint64_t cur_off = pp->fds[fd].offset;
+    if (has_map_fd && map_f.type == FD_FILE) {
         uint32_t to_read = (uint32_t)len;
-        if (off < pp->fds[fd].size) {
-            uint64_t avail = pp->fds[fd].size - off;
+        if (off < map_f.size) {
+            uint64_t avail = map_f.size - off;
             if (to_read > avail) to_read = (uint32_t)avail;
-            int rr = ipo_fs_read(pp->fds[fd].ipo_fd, (void *)(uintptr_t)res, to_read, off);
+            int rr = ipo_fs_read(map_f.ipo_fd, (void *)(uintptr_t)res, to_read, off);
             if (rr >= 0 && (flags & 0x02u /* MAP_PRIVATE */) && !(flags & 0x10u) && len >= 0x10000u) {
+                spin_lock(&s_fmap_lock);
                 posix_fmap_cache_t *c = &s_fmap_cache[s_fmap_next];
                 s_fmap_next = (s_fmap_next + 1) % POSIX_FMAP_CACHE_MAX;
                 c->used = true;
@@ -2724,48 +3275,104 @@ static int64_t sys_mmap_impl(posix_proc_t *pp, uint64_t addr, uint64_t len, uint
                 c->vaddr = res;
                 c->len = (uint32_t)((len + 4095ULL) & ~4095ULL);
                 c->off = off;
-                k_strcpy_s(c->path, sizeof(c->path), pp->fds[fd].path);
+                k_strcpy_s(c->path, sizeof(c->path), map_f.path);
+                spin_unlock(&s_fmap_lock);
             }
         }
-        pp->fds[fd].offset = cur_off;
     }
     return (int64_t)(uint64_t)res;
 }
 
-static int64_t memfd_pread(posix_memfd_t *m, void *dst, uint32_t cnt, uint64_t off) {
-    if (!m || !m->uaddr || off >= m->size) return 0;
-    uint64_t avail = m->size - off;
-    uint32_t n = (cnt > avail) ? (uint32_t)avail : cnt;
-    if (u_copy_in(dst, m->uaddr + off, n) < 0) return -L_EFAULT;
-    return (int64_t)n;
+static int64_t memfd_pread_va64(posix_memfd_t *m, uint64_t dst_va, uint64_t cnt, uint64_t off) {
+    if (!m || cnt == 0ULL) return 0;
+    if (dst_va < 0x1000ULL) return -L_EFAULT;
+    spin_lock(&m->lock);
+    uint32_t msz = m->size;
+    spin_unlock(&m->lock);
+    if (off >= (uint64_t)msz) return 0;
+    uint64_t avail = (uint64_t)msz - off;
+    uint32_t n = (cnt > avail) ? (uint32_t)avail : (uint32_t)cnt;
+    if (n == 0u) return 0;
+    size_t chunk = (n > 65536u) ? 65536u : (size_t)n;
+    void *kbuf = kmalloc(chunk);
+    uint8_t sbuf[1024];
+    if (!kbuf) {
+        kbuf = sbuf;
+        chunk = sizeof(sbuf);
+    }
+    uint32_t done = 0u;
+    int err = 0;
+    while (done < n) {
+        uint32_t step = ((n - done) > chunk) ? (uint32_t)chunk : (n - done);
+        spin_lock(&m->lock);
+        uint32_t cur_avail = (off + done < (uint64_t)m->size) ? (m->size - (uint32_t)(off + done)) : 0u;
+        if (step > cur_avail) step = cur_avail;
+        int xrc = (step > 0u) ? k_memfd_xfer(m, (uint32_t)(off + done), kbuf, NULL, step, 0u) : 0;
+        spin_unlock(&m->lock);
+        if (xrc < 0) { err = -L_EFAULT; break; }
+        if (step == 0u) break;
+        if (u_copy_out(dst_va + done, kbuf, step) < 0) { err = -L_EFAULT; break; }
+        done += step;
+    }
+    if (kbuf != sbuf) kfree(kbuf);
+    return (done > 0u) ? (int64_t)done : (int64_t)err;
 }
 
-static int64_t memfd_pwrite(posix_memfd_t *m, const void *src, uint32_t cnt, uint64_t off) {
+static int64_t memfd_pwrite_va64(posix_memfd_t *m, uint64_t src_va, uint64_t cnt, uint64_t off) {
     if (!m) return -L_EBADF;
-    uint64_t end = off + cnt;
-    if (end > 0x20000000ULL) return -L_ENOMEM;
-    if ((uint32_t)end > m->cap) {
-        int rc = memfd_ensure_cap(m, (uint32_t)end);
-        if (rc < 0) return rc;
+    if (cnt == 0ULL) return 0;
+    if (off > 0x20000000ULL || cnt > 0x20000000ULL - off) return -L_ENOMEM;
+    if (src_va < 0x1000ULL) return -L_EFAULT;
+    uint32_t end = (uint32_t)(off + cnt);
+    int rc = memfd_ensure_cap(m, end);
+    if (rc < 0) return rc;
+    spin_lock(&m->lock);
+    if (off > (uint64_t)m->size) {
+        uint32_t zlen = (uint32_t)(off - (uint64_t)m->size);
+        if (k_memfd_xfer(m, m->size, NULL, NULL, zlen, 2u) < 0) {
+            spin_unlock(&m->lock);
+            return -L_EFAULT;
+        }
+        m->size = (uint32_t)off;
     }
-    if (m->uaddr && off > m->size) {
-        if (u_zero_va(m->uaddr + m->size, (size_t)(off - m->size)) < 0) return -L_EFAULT;
+    spin_unlock(&m->lock);
+
+    size_t chunk = (cnt > 65536ULL) ? 65536u : (size_t)cnt;
+    void *kbuf = kmalloc(chunk);
+    uint8_t sbuf[1024];
+    if (!kbuf) {
+        kbuf = sbuf;
+        chunk = sizeof(sbuf);
     }
-    if (cnt > 0 && m->uaddr) {
-        if (u_copy_out(m->uaddr + off, src, cnt) < 0) return -L_EFAULT;
+    uint32_t done = 0u;
+    int err = 0;
+    while (done < (uint32_t)cnt) {
+        uint32_t step = ((uint32_t)cnt - done > (uint32_t)chunk) ? (uint32_t)chunk : ((uint32_t)cnt - done);
+        if (u_copy_in(kbuf, src_va + done, step) < 0) { err = -L_EFAULT; break; }
+        spin_lock(&m->lock);
+        int xrc = k_memfd_xfer(m, (uint32_t)(off + done), NULL, kbuf, step, 1u);
+        if (xrc == 0 && (uint32_t)(off + done + step) > m->size) {
+            m->size = (uint32_t)(off + done + step);
+        }
+        spin_unlock(&m->lock);
+        if (xrc < 0) { err = -L_EFAULT; break; }
+        done += step;
     }
-    if (end > m->size) m->size = (uint32_t)end;
-    return (int64_t)cnt;
+    if (kbuf != sbuf) kfree(kbuf);
+    return (done > 0u) ? (int64_t)done : (int64_t)err;
 }
 
 static int64_t sys_pread_u64(posix_proc_t *pp, int fd, uint64_t buf_va, uint64_t count, uint64_t off) {
-    if (fd < 0 || fd >= POSIX_MAX_FDS) return -L_EBADF;
-    int type = pp->fds[fd].type;
-    if (type != FD_FILE && type != FD_MEMFD) return -L_EBADF;
+    posix_fd_t snap;
+    if (posix_fd_get_memfd(pp, fd, &snap)) {
+        int64_t r = (count == 0ULL) ? 0 : memfd_pread_va64(snap.mfd, buf_va, count, off);
+        memfd_release_ref(snap.mfd);
+        return r;
+    }
+    if (!posix_fd_snapshot(pp, fd, &snap) || snap.type != FD_FILE) return -L_EBADF;
     if (count == 0ULL) return 0;
     if (u_va_is_lo32(buf_va, (count > 0xFFFFFFFFULL) ? 0xFFFFFFFFu : (size_t)count)) {
-        if (type == FD_MEMFD) return memfd_pread(pp->fds[fd].mfd, (void *)(uintptr_t)buf_va, (uint32_t)count, off);
-        int n = ipo_fs_read(pp->fds[fd].ipo_fd, (void *)(uintptr_t)buf_va, (uint32_t)count, off);
+        int n = ipo_fs_read(snap.ipo_fd, (void *)(uintptr_t)buf_va, (uint32_t)count, off);
         return (n < 0) ? -L_EIO : (int64_t)n;
     }
     if (buf_va < 0x1000ULL) return -L_EFAULT;
@@ -2775,10 +3382,8 @@ static int64_t sys_pread_u64(posix_proc_t *pp, int fd, uint64_t buf_va, uint64_t
     uint64_t total = 0ULL;
     while (total < count) {
         uint32_t step = ((count - total) > chunk) ? (uint32_t)chunk : (uint32_t)(count - total);
-        int64_t n = (type == FD_MEMFD)
-            ? memfd_pread(pp->fds[fd].mfd, kbuf, step, off + total)
-            : (int64_t)ipo_fs_read(pp->fds[fd].ipo_fd, kbuf, step, off + total);
-        if (n < 0) { kfree(kbuf); return (total > 0ULL) ? (int64_t)total : ((type == FD_MEMFD) ? n : -L_EIO); }
+        int64_t n = (int64_t)ipo_fs_read(snap.ipo_fd, kbuf, step, off + total);
+        if (n < 0) { kfree(kbuf); return (total > 0ULL) ? (int64_t)total : -L_EIO; }
         if (n == 0) break;
         if (u_copy_out(buf_va + total, kbuf, (size_t)n) < 0) { kfree(kbuf); return (total > 0ULL) ? (int64_t)total : -L_EFAULT; }
         total += (uint64_t)n;
@@ -2789,13 +3394,16 @@ static int64_t sys_pread_u64(posix_proc_t *pp, int fd, uint64_t buf_va, uint64_t
 }
 
 static int64_t sys_pwrite_u64(posix_proc_t *pp, int fd, uint64_t buf_va, uint64_t count, uint64_t off) {
-    if (fd < 0 || fd >= POSIX_MAX_FDS) return -L_EBADF;
-    int type = pp->fds[fd].type;
-    if (type != FD_FILE && type != FD_MEMFD) return -L_EBADF;
+    posix_fd_t snap;
+    if (posix_fd_get_memfd(pp, fd, &snap)) {
+        int64_t r = (count == 0ULL) ? 0 : memfd_pwrite_va64(snap.mfd, buf_va, count, off);
+        memfd_release_ref(snap.mfd);
+        return r;
+    }
+    if (!posix_fd_snapshot(pp, fd, &snap) || snap.type != FD_FILE) return -L_EBADF;
     if (count == 0ULL) return 0;
     if (u_va_is_lo32(buf_va, (count > 0xFFFFFFFFULL) ? 0xFFFFFFFFu : (size_t)count)) {
-        if (type == FD_MEMFD) return memfd_pwrite(pp->fds[fd].mfd, (const void *)(uintptr_t)buf_va, (uint32_t)count, off);
-        int n = ipo_fs_write(pp->fds[fd].ipo_fd, (const void *)(uintptr_t)buf_va, (uint32_t)count, off);
+        int n = ipo_fs_write(snap.ipo_fd, (const void *)(uintptr_t)buf_va, (uint32_t)count, off);
         return (n < 0) ? -L_EIO : (int64_t)n;
     }
     if (buf_va < 0x1000ULL) return -L_EFAULT;
@@ -2806,15 +3414,77 @@ static int64_t sys_pwrite_u64(posix_proc_t *pp, int fd, uint64_t buf_va, uint64_
     while (total < count) {
         uint32_t step = ((count - total) > chunk) ? (uint32_t)chunk : (uint32_t)(count - total);
         if (u_copy_in(kbuf, buf_va + total, step) < 0) { kfree(kbuf); return (total > 0ULL) ? (int64_t)total : -L_EFAULT; }
-        int64_t n = (type == FD_MEMFD)
-            ? memfd_pwrite(pp->fds[fd].mfd, kbuf, step, off + total)
-            : (int64_t)ipo_fs_write(pp->fds[fd].ipo_fd, kbuf, step, off + total);
-        if (n < 0) { kfree(kbuf); return (total > 0ULL) ? (int64_t)total : ((type == FD_MEMFD) ? n : -L_EIO); }
+        int64_t n = (int64_t)ipo_fs_write(snap.ipo_fd, kbuf, step, off + total);
+        if (n < 0) { kfree(kbuf); return (total > 0ULL) ? (int64_t)total : -L_EIO; }
         total += (uint64_t)n;
         if ((uint32_t)n < step) break;
     }
     kfree(kbuf);
     return (int64_t)total;
+}
+
+/* Tear down all POSIX process resources from the main thread and terminate 64-bit mode. */
+static void posix_free_proc_resources_detached(posix_proc_t *pp) {
+    if (!pp) return;
+    uint32_t ppid = pp->pid;
+    process_t *cp = process_get_current();
+    bool same_cr3 = (cp && cp->pid == ppid);
+    spinlock_init(&pp->lock);
+    if (pp->fds) {
+        for (int i = 3; i < POSIX_MAX_FDS; i++) {
+            (void)sys_close_impl(pp, i);
+        }
+    }
+    /* Unmap shared memfds BEFORE s_vres teardown so shared frames are never freed as private anonymous pages. */
+    memfd_maps_cleanup_pid(ppid, same_cr3);
+    for (;;) {
+        uint64_t ubase = 0ULL, ulen = 0ULL;
+        spin_lock(&s_vres_lock);
+        for (int i = 0; i < POSIX_VRES_MAX; i++) {
+            if (s_vres[i].used && s_vres[i].pid == ppid) {
+                ubase = s_vres[i].base;
+                ulen = s_vres[i].len;
+                s_vres[i].used = false;
+                break;
+            }
+        }
+        spin_unlock(&s_vres_lock);
+        if (ulen == 0ULL) break;
+        k_pml4_op(6, ubase, ulen, 0u);
+    }
+    fmap_cache_invalidate_pid(ppid);
+    clear_ctids_for_pid(ppid);
+    posix_hi_kstack_cleanup_pid(ppid);
+    if (pp->fds) {
+        kfree(pp->fds);
+        pp->fds = NULL;
+    }
+}
+
+static void __attribute__((noreturn)) posix_exit_group_leader(posix_proc_t *pp, process_t *p, int code) {
+    uint32_t esp32 = pp->exit_esp32;
+    __atomic_store_n(&pp->exit_code, code, __ATOMIC_RELEASE);
+    __atomic_store_n(&pp->exiting, true, __ATOMIC_RELEASE);
+    __atomic_add_fetch(&s_futex_gen, 1u, __ATOMIC_RELEASE);
+    /* Quiesce all sibling threads before closing FDs or unmapping 64-bit stacks. */
+    if (p) {
+        process_thread_main_exit(p);
+    }
+    posix_proc_t detached;
+    spin_lock(&s_procs_lock);
+    detached = *pp;
+    pp->fds = NULL;
+    pp->pid = 0u;
+    pp->used = false;
+    spin_unlock(&s_procs_lock);
+    posix_free_proc_resources_detached(&detached);
+    if (p) process_set_proc_exit_code(p, code);
+    process_set_last_exit_code(code);
+    if (esp32 != 0u) {
+        posix_exit_longmode64(esp32, code);
+    }
+    process_cleanup(p);
+    for (;;) process_yield();
 }
 
 /* Main 64-bit Linux ABI syscall dispatcher */
@@ -2927,19 +3597,27 @@ void posix_syscall_dispatch(posix_regs64_t *r) {
         int64_t off = (int64_t)a1;
         int whence = (int)a2;
         if (fd < 0 || fd >= POSIX_MAX_FDS) { ret = -L_ESPIPE; break; }
+        spin_lock(&pp->lock);
+        if (!pp->fds || pp->fds[fd].type == FD_NONE || pp->fds[fd].type == FD_RESERVED) {
+            spin_unlock(&pp->lock);
+            ret = -L_EBADF;
+            break;
+        }
         if (pp->fds[fd].type == FD_MEMFD && pp->fds[fd].mfd) {
             int64_t base = (whence == 0) ? 0 : (whence == 1) ? (int64_t)pp->fds[fd].offset : (int64_t)pp->fds[fd].mfd->size;
             int64_t np = base + off;
-            if (np < 0) { ret = -L_EINVAL; break; }
+            if (np < 0) { spin_unlock(&pp->lock); ret = -L_EINVAL; break; }
             pp->fds[fd].offset = (uint64_t)np;
+            spin_unlock(&pp->lock);
             ret = np;
             break;
         }
-        if (pp->fds[fd].type != FD_FILE) { ret = -L_ESPIPE; break; }
+        if (pp->fds[fd].type != FD_FILE) { spin_unlock(&pp->lock); ret = -L_ESPIPE; break; }
         int64_t base = (whence == 0) ? 0 : (whence == 1) ? (int64_t)pp->fds[fd].offset : (int64_t)pp->fds[fd].size;
         int64_t np = base + off;
-        if (np < 0) { ret = -L_EINVAL; break; }
+        if (np < 0) { spin_unlock(&pp->lock); ret = -L_EINVAL; break; }
         pp->fds[fd].offset = (uint64_t)np;
+        spin_unlock(&pp->lock);
         ret = np;
         break;
     }
@@ -3011,21 +3689,22 @@ void posix_syscall_dispatch(posix_regs64_t *r) {
     }
     case LINUX_SYS_fstat: {
         int fd = (int)a0;
-        if (fd < 0 || fd >= POSIX_MAX_FDS || pp->fds[fd].type == FD_NONE) { ret = -L_EBADF; break; }
+        posix_fd_t snap;
+        if (!posix_fd_snapshot(pp, fd, &snap)) { ret = -L_EBADF; break; }
         linux_stat64_t st;
         memset(&st, 0, sizeof(st));
-        if (pp->fds[fd].type == FD_FILE || pp->fds[fd].type == FD_DIR) {
+        if (snap.type == FD_FILE || snap.type == FD_DIR) {
             struct ipo_inode ino;
-            if (ipo_fs_stat(pp->fds[fd].path, &ino)) fill_stat_from_inode(&st, &ino, pp->fds[fd].path);
-            else if (pp->fds[fd].type == FD_DIR) { st.st_dev = 1; st.st_ino = hash_path64(pp->fds[fd].path); st.st_nlink = 2; st.st_mode = 0041777; st.st_blksize = 4096; }
-            else { st.st_dev = 1; st.st_ino = hash_path64(pp->fds[fd].path); st.st_mode = 0100755; st.st_size = pp->fds[fd].size; }
-        } else if (pp->fds[fd].type == FD_MEMFD && pp->fds[fd].mfd) {
+            if (ipo_fs_stat(snap.path, &ino)) fill_stat_from_inode(&st, &ino, snap.path);
+            else if (snap.type == FD_DIR) { st.st_dev = 1; st.st_ino = hash_path64(snap.path); st.st_nlink = 2; st.st_mode = 0041777; st.st_blksize = 4096; }
+            else { st.st_dev = 1; st.st_ino = hash_path64(snap.path); st.st_mode = 0100755; st.st_size = snap.size; }
+        } else if (snap.type == FD_MEMFD && snap.mfd) {
             st.st_dev = 1;
-            st.st_ino = (uint64_t)(uintptr_t)pp->fds[fd].mfd;
+            st.st_ino = (uint64_t)(uintptr_t)snap.mfd;
             st.st_mode = 0100666;
-            st.st_size = pp->fds[fd].mfd->size;
+            st.st_size = snap.mfd->size;
         } else {
-            st.st_mode = (pp->fds[fd].type == FD_SOCKET || pp->fds[fd].type == FD_UDP_DNS || pp->fds[fd].type == FD_UNIX_SOCK || pp->fds[fd].type == FD_UNIX_LISTENER) ? 0140777 : 0020666;
+            st.st_mode = (snap.type == FD_SOCKET || snap.type == FD_UDP_DNS || snap.type == FD_UNIX_SOCK || snap.type == FD_UNIX_LISTENER) ? 0140777 : 0020666;
         }
         ret = (u_copy_out(a1, &st, sizeof(st)) < 0) ? -L_EFAULT : 0;
         break;
@@ -3083,36 +3762,26 @@ void posix_syscall_dispatch(posix_regs64_t *r) {
         ret = sys_mmap_impl(pp, a0, a1, a2, a3, (int64_t)a4, a5);
         break;
     case LINUX_SYS_munmap: {
-        posix_memfd_t *m = memfd_find_by_addr(pp->pid, a0);
-        if (m) {
-            memfd_release_ref(m);
+        process_t *cur = process_get_current();
+        flush_deferred_unmaps(cur);
+        if (a1 > 0ULL && r->rsp >= a0 && r->rsp < a0 + a1) {
+            defer_self_unmap(cur, pp->pid, a0, a1);
             ret = 0;
             break;
         }
+        bool had_memfd = memfd_maps_unmap_range(pp->pid, a0, a1, true);
         if (a0 >= 0x200000000ULL) {
-            process_t *cur = process_get_current();
-            flush_deferred_unmaps(cur);
-            if (a1 > 0ULL && r->rsp >= a0 && r->rsp < a0 + a1) {
-                defer_self_unmap(cur, pp->pid, a0, a1);
-                ret = 0;
-                break;
-            }
             k_pml4_op(6, a0, a1, 0u);
             vres_free_range(pp->pid, a0, a1);
             ret = 0;
             break;
         }
-        process_t *cur = process_get_current();
-        fmap_cache_invalidate(pp->pid, (uint32_t)a0, (uint32_t)a1);
-        flush_deferred_unmaps(cur);
-        {
-            if (a1 > 0u && r->rsp >= a0 && r->rsp < a0 + a1) {
-                defer_self_unmap(cur, pp->pid, a0, a1);
-                ret = 0;
-            } else {
-                ret = (k_process_munmap(cur, (uint32_t)a0, (uint32_t)a1) < 0) ? -L_EINVAL : 0;
-            }
+        if (had_memfd) {
+            ret = 0;
+            break;
         }
+        fmap_cache_invalidate(pp->pid, (uint32_t)a0, (uint32_t)a1);
+        ret = (k_process_munmap(cur, (uint32_t)a0, (uint32_t)a1) < 0) ? -L_EINVAL : 0;
         break;
     }
     case LINUX_SYS_mprotect:
@@ -3280,16 +3949,21 @@ void posix_syscall_dispatch(posix_regs64_t *r) {
     case LINUX_SYS_ioctl: {
         int fd = (int)a0;
         uint32_t req = (uint32_t)a1;
-        if (fd < 0 || fd >= POSIX_MAX_FDS || pp->fds[fd].type == FD_NONE) { ret = -L_EBADF; break; }
+        posix_fd_t snap;
+        if (!posix_fd_snapshot(pp, fd, &snap)) { ret = -L_EBADF; break; }
         if (req == 0x5421u /* FIONBIO */ && a2) {
             int val = 0;
             if (u_copy_in(&val, a2, sizeof(val)) < 0) { ret = -L_EFAULT; break; }
-            if (val) pp->fds[fd].flags |= 04000;
-            else pp->fds[fd].flags &= ~04000;
+            spin_lock(&pp->lock);
+            if (pp->fds && pp->fds[fd].type != FD_NONE) {
+                if (val) pp->fds[fd].flags |= 04000;
+                else pp->fds[fd].flags &= ~04000;
+            }
+            spin_unlock(&pp->lock);
             ret = 0;
         } else if (req == 0x541Bu /* FIONREAD */ && a2) {
             int avail = 0;
-            posix_fd_t *f = &pp->fds[fd];
+            posix_fd_t *f = &snap;
             if (f->type == FD_UNIX_SOCK && f->usock && f->usock->rx) {
                 spin_lock(&f->usock->rx->lock);
                 avail = (int)f->usock->rx->len;
@@ -3322,19 +3996,24 @@ void posix_syscall_dispatch(posix_regs64_t *r) {
     case LINUX_SYS_fcntl: {
         int fd = (int)a0;
         int cmd = (int)a1;
-        if (fd < 0 || fd >= POSIX_MAX_FDS || pp->fds[fd].type == FD_NONE) { ret = -L_EBADF; break; }
+        posix_fd_t snap;
+        if (!posix_fd_snapshot(pp, fd, &snap)) { ret = -L_EBADF; break; }
         if (cmd == 0 /* F_DUPFD */ || cmd == 1030 /* F_DUPFD_CLOEXEC */) {
             int nfd = alloc_fd(pp, (int)a2);
             if (nfd < 0) { ret = nfd; break; }
-            pp->fds[nfd] = pp->fds[fd];
-            posix_fd_retain(&pp->fds[nfd]);
+            posix_fd_retain(&snap);
+            posix_fd_publish(pp, nfd, &snap);
             ret = nfd;
         } else if (cmd == 1 /* F_GETFD */ || cmd == 2 /* F_SETFD */) {
             ret = 0;
         } else if (cmd == 3 /* F_GETFL */) {
-            ret = pp->fds[fd].flags;
+            ret = snap.flags;
         } else if (cmd == 4 /* F_SETFL */) {
-            pp->fds[fd].flags = (int)a2;
+            spin_lock(&pp->lock);
+            if (pp->fds && pp->fds[fd].type != FD_NONE) {
+                pp->fds[fd].flags = (int)a2;
+            }
+            spin_unlock(&pp->lock);
             ret = 0;
         } else if (cmd == 5 /* F_GETLK */) {
             int16_t ulk = 2; /* F_UNLCK */
@@ -3591,14 +4270,15 @@ void posix_syscall_dispatch(posix_regs64_t *r) {
         char path[256];
         if (resolve_path_u64(pp, -100, a0, path, sizeof(path)) < 0) { ret = -L_EFAULT; break; }
         if (is_tmp_file_path(path)) {
+            if (a1 > 0x20000000ULL) { ret = -L_ENOMEM; break; }
             spin_lock(&s_tmp_lock);
             posix_tmp_entry_t *te = tmp_find_locked(path);
-            if (!te || !te->mfd) { spin_unlock(&s_tmp_lock); ret = -L_ENOENT; break; }
-            if (a1 > 0x20000000ULL) { spin_unlock(&s_tmp_lock); ret = -L_ENOMEM; break; }
-            uint32_t nsz = (uint32_t)a1;
-            int rc = (nsz > te->mfd->cap) ? memfd_ensure_cap(te->mfd, nsz) : 0;
-            if (rc == 0) te->mfd->size = nsz;
+            posix_memfd_t *tm = (te && te->mfd) ? te->mfd : NULL;
+            if (tm) memfd_retain(tm);
             spin_unlock(&s_tmp_lock);
+            if (!tm) { ret = -L_ENOENT; break; }
+            int rc = memfd_set_size(tm, (uint32_t)a1, true);
+            memfd_release_ref(tm);
             ret = rc;
             break;
         }
@@ -3609,23 +4289,28 @@ void posix_syscall_dispatch(posix_regs64_t *r) {
     case 285 /* LINUX_SYS_fallocate */: {
         int fd = (int)a0;
         uint64_t end = (nr == LINUX_SYS_ftruncate) ? a1 : (a2 + a3);
-        if (fd < 0 || fd >= POSIX_MAX_FDS) { ret = -L_EBADF; break; }
-        if (pp->fds[fd].type == FD_MEMFD && pp->fds[fd].mfd) {
-            posix_memfd_t *m = pp->fds[fd].mfd;
-            if (end > 0x20000000ULL) { ret = -L_ENOMEM; break; }
-            uint32_t nsz = (uint32_t)end;
-            if (nsz > m->cap) {
-                int rc = memfd_ensure_cap(m, nsz);
-                if (rc < 0) { ret = rc; break; }
+        posix_fd_t ms;
+        if (posix_fd_get_memfd(pp, fd, &ms)) {
+            if (end > 0x20000000ULL) {
+                memfd_release_ref(ms.mfd);
+                ret = -L_ENOMEM;
+                break;
             }
-            if (nr == LINUX_SYS_ftruncate || nsz > m->size) m->size = nsz;
-            ret = 0;
+            ret = memfd_set_size(ms.mfd, (uint32_t)end, nr == LINUX_SYS_ftruncate);
+            memfd_release_ref(ms.mfd);
             break;
         }
-        if (pp->fds[fd].type != FD_FILE) { ret = -L_EBADF; break; }
-        if (nr == 285 && (uint32_t)end <= pp->fds[fd].size) { ret = 0; break; }
-        ret = ipo_fs_ftruncate(pp->fds[fd].ipo_fd, (uint64_t)end) ? 0 : -L_EIO;
-        if (ret == 0) pp->fds[fd].size = (uint32_t)end;
+        posix_fd_t fsnap;
+        if (!posix_fd_snapshot(pp, fd, &fsnap) || fsnap.type != FD_FILE) { ret = -L_EBADF; break; }
+        if (nr == 285 && (uint32_t)end <= fsnap.size) { ret = 0; break; }
+        ret = ipo_fs_ftruncate(fsnap.ipo_fd, (uint64_t)end) ? 0 : -L_EIO;
+        if (ret == 0) {
+            spin_lock(&pp->lock);
+            if (pp->fds && pp->fds[fd].type == FD_FILE && pp->fds[fd].ipo_fd == fsnap.ipo_fd) {
+                pp->fds[fd].size = (uint32_t)end;
+            }
+            spin_unlock(&pp->lock);
+        }
         break;
     }
     case LINUX_SYS_mremap: {
@@ -3637,13 +4322,59 @@ void posix_syscall_dispatch(posix_regs64_t *r) {
             ret = -L_EINVAL;
             break;
         }
-        posix_memfd_t *m = memfd_find_by_addr(pp->pid, old_va);
-        if (m) {
-            if (new_sz64 > 0x20000000ULL) { ret = -L_ENOMEM; break; }
-            int rc = memfd_ensure_cap(m, (uint32_t)new_sz64);
-            if (rc < 0) { ret = rc; break; }
-            if ((uint32_t)new_sz64 > m->size) m->size = (uint32_t)new_sz64;
-            ret = (int64_t)m->uaddr;
+        posix_memfd_map_t smap;
+        if (memfd_map_find(pp->pid, old_va, &smap)) {
+            if (old_va != smap.va || new_sz64 == 0ULL || new_sz64 > 0x20000000ULL) {
+                memfd_release_ref(smap.mfd);
+                ret = -L_EINVAL;
+                break;
+            }
+            uint64_t aligned_new = (new_sz64 + 0xFFFULL) & ~0xFFFULL;
+            if (((uint64_t)smap.first_pg << 12) + aligned_new > 0x20000000ULL) {
+                memfd_release_ref(smap.mfd);
+                ret = -L_ENOMEM;
+                break;
+            }
+            uint32_t new_pgs = (uint32_t)(aligned_new >> 12);
+            uint32_t need = (smap.first_pg + new_pgs) << 12;
+            int rc = memfd_ensure_cap(smap.mfd, need);
+            if (rc < 0) {
+                memfd_release_ref(smap.mfd);
+                ret = rc;
+                break;
+            }
+            spin_lock(&smap.mfd->lock);
+            if (need > smap.mfd->size) smap.mfd->size = need;
+            spin_unlock(&smap.mfd->lock);
+            if (aligned_new <= smap.len) {
+                if (aligned_new < smap.len) {
+                    (void)memfd_maps_unmap_range(pp->pid, smap.va + aligned_new, smap.len - aligned_new, true);
+                }
+                memfd_release_ref(smap.mfd);
+                ret = (int64_t)smap.va;
+                break;
+            }
+            if (!(mflags & 1u /* MREMAP_MAYMOVE */)) {
+                memfd_release_ref(smap.mfd);
+                ret = -L_ENOMEM;
+                break;
+            }
+            uint64_t nva = vres_alloc(pp->pid, aligned_new);
+            if (!nva) {
+                memfd_release_ref(smap.mfd);
+                ret = -L_ENOMEM;
+                break;
+            }
+            rc = memfd_map_into_proc(pp->pid, smap.mfd, nva, true, smap.first_pg, new_pgs, PROT_READ | PROT_WRITE);
+            if (rc < 0) {
+                vres_free_range(pp->pid, nva, aligned_new);
+                memfd_release_ref(smap.mfd);
+                ret = rc;
+                break;
+            }
+            (void)memfd_maps_unmap_range(pp->pid, smap.va, smap.len, true);
+            memfd_release_ref(smap.mfd);
+            ret = (int64_t)nva;
             break;
         }
         if (old_va >= 0x200000000ULL) {
@@ -3714,15 +4445,19 @@ void posix_syscall_dispatch(posix_regs64_t *r) {
         posix_epoll_t *ep = (posix_epoll_t *)kmalloc(sizeof(posix_epoll_t));
         if (!ep) { release_fd(pp, fd); ret = -L_ENOMEM; break; }
         memset(ep, 0, sizeof(*ep));
-        pp->fds[fd].type = FD_EPOLL;
-        pp->fds[fd].ep = ep;
+        posix_fd_t nfd;
+        memset(&nfd, 0, sizeof(nfd));
+        nfd.type = FD_EPOLL;
+        nfd.ep = ep;
+        posix_fd_publish(pp, fd, &nfd);
         ret = fd;
         break;
     }
     case LINUX_SYS_epoll_ctl: {
         int epfd = (int)a0, op = (int)a1, tfd = (int)a2;
-        if (epfd < 0 || epfd >= POSIX_MAX_FDS || pp->fds[epfd].type != FD_EPOLL) { ret = -L_EBADF; break; }
-        posix_epoll_t *ep = pp->fds[epfd].ep;
+        posix_fd_t esnap;
+        if (!posix_fd_snapshot(pp, epfd, &esnap) || esnap.type != FD_EPOLL) { ret = -L_EBADF; break; }
+        posix_epoll_t *ep = esnap.ep;
         struct { uint32_t events; uint64_t data; } __attribute__((packed)) ev_buf;
         bool has_ev = (a3 != 0ULL && u_copy_in(&ev_buf, a3, sizeof(ev_buf)) == 0);
         if (a3 != 0ULL && op != 2 /* DEL */ && !has_ev) { ret = -L_EFAULT; break; }
@@ -3758,22 +4493,25 @@ void posix_syscall_dispatch(posix_regs64_t *r) {
         int epfd = (int)a0;
         int maxevs = (int)a2;
         int timeout_ms = (int)a3;
-        if (epfd < 0 || epfd >= POSIX_MAX_FDS || pp->fds[epfd].type != FD_EPOLL) { ret = -L_EBADF; break; }
+        posix_fd_t esnap;
+        if (!posix_fd_snapshot(pp, epfd, &esnap) || esnap.type != FD_EPOLL) { ret = -L_EBADF; break; }
         if (maxevs <= 0) { ret = -L_EINVAL; break; }
         typedef struct __attribute__((packed)) { uint32_t events; uint64_t data; } posix_ep_ev_t;
         posix_ep_ev_t ev_local[32];
         posix_ep_ev_t *kevs = (maxevs <= 32) ? ev_local : (posix_ep_ev_t *)kmalloc((size_t)maxevs * sizeof(posix_ep_ev_t));
         if (!kevs) { ret = -L_ENOMEM; break; }
-        posix_epoll_t *ep = pp->fds[epfd].ep;
+        posix_epoll_t *ep = esnap.ep;
         timer_update();
         uint32_t start = timer_millis();
         int ready = 0;
         while (1) {
+            if (posix_is_exiting(pp)) { ready = -L_EINTR; break; }
             call_ipo_syscall(IPO_SYSCALL_NET_POLL, 0u, NULL);
             for (int i = 0; i < ep->count && ready < maxevs; i++) {
                 int tfd = ep->items[i].fd;
-                if (tfd < 0 || tfd >= POSIX_MAX_FDS || pp->fds[tfd].type == FD_NONE) continue;
-                uint32_t rev = posix_fd_poll_mask(&pp->fds[tfd]);
+                posix_fd_t tsnap;
+                if (!posix_fd_snapshot(pp, tfd, &tsnap)) continue;
+                uint32_t rev = posix_fd_poll_mask(&tsnap);
                 if (rev & (ep->items[i].events | 8u | 16u)) {
                     kevs[ready].events = rev & (ep->items[i].events | 8u | 16u);
                     kevs[ready].data = ep->items[i].data;
@@ -3818,13 +4556,15 @@ void posix_syscall_dispatch(posix_regs64_t *r) {
         uint32_t start = timer_millis();
         int ready = 0;
         while (1) {
+            if (posix_is_exiting(pp)) { ready = -L_EINTR; break; }
             call_ipo_syscall(IPO_SYSCALL_NET_POLL, 0u, NULL);
             ready = 0;
             for (uint32_t i = 0; i < nfds; i++) {
                 kpfds[i].revents = 0;
                 int fd = kpfds[i].fd;
-                if (fd < 0 || fd >= POSIX_MAX_FDS || pp->fds[fd].type == FD_NONE) continue;
-                int16_t rev = (int16_t)posix_fd_poll_mask(&pp->fds[fd]);
+                posix_fd_t tsnap;
+                if (!posix_fd_snapshot(pp, fd, &tsnap)) continue;
+                int16_t rev = (int16_t)posix_fd_poll_mask(&tsnap);
                 kpfds[i].revents = rev & (kpfds[i].events | 8 | 16);
                 if (kpfds[i].revents) ready++;
             }
@@ -3834,7 +4574,7 @@ void posix_syscall_dispatch(posix_regs64_t *r) {
             process_yield();
         }
         if (nfds > 0u) {
-            if (u_copy_out(a0, kpfds, (size_t)nfds * sizeof(linux_pollfd_t)) < 0) ready = -L_EFAULT;
+            if (ready >= 0 && u_copy_out(a0, kpfds, (size_t)nfds * sizeof(linux_pollfd_t)) < 0) ready = -L_EFAULT;
             if (kpfds != pfd_local) kfree(kpfds);
         }
         ret = ready;
@@ -3869,6 +4609,7 @@ void posix_syscall_dispatch(posix_regs64_t *r) {
         uint32_t start = timer_millis();
         int ready = 0;
         while (1) {
+            if (posix_is_exiting(pp)) { ready = -L_EINTR; break; }
             call_ipo_syscall(IPO_SYSCALL_NET_POLL, 0u, NULL);
             ready = 0;
             uint64_t out_r[4] = {0}, out_w[4] = {0}, out_e[4] = {0};
@@ -3877,8 +4618,9 @@ void posix_syscall_dispatch(posix_regs64_t *r) {
                 bool want_r = a1 && ((in_r[widx] >> bit) & 1ULL);
                 bool want_w = a2 && ((in_w[widx] >> bit) & 1ULL);
                 if (!want_r && !want_w) continue;
-                if (pp->fds[fd].type == FD_NONE) continue;
-                uint32_t mask = posix_fd_poll_mask(&pp->fds[fd]);
+                posix_fd_t tsnap;
+                if (!posix_fd_snapshot(pp, fd, &tsnap)) continue;
+                uint32_t mask = posix_fd_poll_mask(&tsnap);
                 if (want_r && (mask & (1u | 16u))) { out_r[widx] |= (1ULL << bit); ready++; }
                 if (want_w && (mask & 4u)) { out_w[widx] |= (1ULL << bit); ready++; }
             }
@@ -3975,10 +4717,12 @@ void posix_syscall_dispatch(posix_regs64_t *r) {
     case LINUX_SYS_accept4: {
         int fd = (int)a0;
         int flags = (nr == LINUX_SYS_accept4) ? (int)a3 : 0;
-        if (fd < 0 || fd >= POSIX_MAX_FDS || pp->fds[fd].type != FD_UNIX_LISTENER || !pp->fds[fd].ulist) { ret = -L_ENOTSOCK; break; }
-        posix_unix_listener_t *lst = pp->fds[fd].ulist;
+        posix_fd_t lsnap;
+        if (!posix_fd_snapshot(pp, fd, &lsnap) || lsnap.type != FD_UNIX_LISTENER || !lsnap.ulist) { ret = -L_ENOTSOCK; break; }
+        posix_unix_listener_t *lst = lsnap.ulist;
         posix_unix_sock_t *srv = NULL;
         while (1) {
+            if (posix_is_exiting(pp)) { ret = -L_EINTR; goto accept_done; }
             spin_lock(&lst->lock);
             if (lst->q_count > 0) {
                 srv = lst->queue[0];
@@ -3988,14 +4732,17 @@ void posix_syscall_dispatch(posix_regs64_t *r) {
                 break;
             }
             spin_unlock(&lst->lock);
-            if (pp->fds[fd].flags & 04000) { ret = -L_EAGAIN; goto accept_done; }
+            if (lsnap.flags & 04000) { ret = -L_EAGAIN; goto accept_done; }
             process_yield();
         }
         int nfd = alloc_fd(pp, 0);
         if (nfd < 0) { ret = nfd; break; }
-        pp->fds[nfd].type = FD_UNIX_SOCK;
-        pp->fds[nfd].usock = srv;
-        pp->fds[nfd].flags = (flags & 04000);
+        posix_fd_t cnfd;
+        memset(&cnfd, 0, sizeof(cnfd));
+        cnfd.type = FD_UNIX_SOCK;
+        cnfd.usock = srv;
+        cnfd.flags = (flags & 04000);
+        posix_fd_publish(pp, nfd, &cnfd);
         ret = nfd;
     accept_done:;
         break;
@@ -4123,21 +4870,26 @@ void posix_syscall_dispatch(posix_regs64_t *r) {
                     if (clevel == 1 /* SOL_SOCKET */ && ctype == 1 /* SCM_RIGHTS */ && peer) {
                         int nfds = (int)((clen - 16) / 4);
                         const int *fds = (const int *)(cbuf + cpos + 16);
-                        spin_lock(&peer->lock);
-                        for (int i = 0; i < nfds && peer->scm_count < UNIX_SCM_MAX_FDS; i++) {
+                        for (int i = 0; i < nfds; i++) {
                             int sfd = fds[i];
-                            if (sfd >= 0 && sfd < POSIX_MAX_FDS && pp->fds[sfd].type == FD_MEMFD && pp->fds[sfd].mfd) {
-                                spin_lock(&pp->fds[sfd].mfd->lock);
-                                pp->fds[sfd].mfd->refs++;
-                                spin_unlock(&pp->fds[sfd].mfd->lock);
-                                int dupfd = alloc_fd(pp, 3);
-                                if (dupfd >= 0) {
-                                    pp->fds[dupfd] = pp->fds[sfd];
-                                    peer->scm_fds[peer->scm_count++] = dupfd;
-                                }
+                            posix_fd_t sf_snap;
+                            if (!posix_fd_get_memfd(pp, sfd, &sf_snap)) continue;
+                            int dupfd = alloc_fd(pp, 3);
+                            if (dupfd < 0) {
+                                memfd_release_ref(sf_snap.mfd);
+                                break;
+                            }
+                            posix_fd_publish(pp, dupfd, &sf_snap);
+                            spin_lock(&peer->lock);
+                            if (peer->scm_count < UNIX_SCM_MAX_FDS) {
+                                peer->scm_fds[peer->scm_count++] = dupfd;
+                                spin_unlock(&peer->lock);
+                            } else {
+                                spin_unlock(&peer->lock);
+                                (void)sys_close_impl(pp, dupfd);
+                                break;
                             }
                         }
-                        spin_unlock(&peer->lock);
                     }
                     cpos += (clen + 7u) & ~7u;
                 }
@@ -4385,6 +5137,7 @@ void posix_syscall_dispatch(posix_regs64_t *r) {
                 }
                 while (u_atomic_load32(uaddr_va, &cur_v) == 0 && cur_v == val &&
                        __atomic_load_n(&s_futex_gen, __ATOMIC_ACQUIRE) == gen) {
+                    if (posix_is_exiting(pp)) { ret = -L_EINTR; goto futex_done; }
                     process_yield();
                     if (has_ts) {
                         timer_update();
@@ -4398,7 +5151,14 @@ void posix_syscall_dispatch(posix_regs64_t *r) {
             __atomic_add_fetch(&s_futex_gen, 1u, __ATOMIC_RELEASE);
             ret = (int64_t)val;
         } else {
-            ret = 0;
+            static uint32_t s_warned_futex_mask = 0u;
+            if ((uint32_t)op < 32u) {
+                uint32_t bit = 1u << (uint32_t)op;
+                if ((__atomic_fetch_or(&s_warned_futex_mask, bit, __ATOMIC_RELAXED) & bit) == 0u) {
+                    serial_printf("[posix.kmd] unsupported futex op=%d raw=0x%x\n", op, (uint32_t)a1);
+                }
+            }
+            ret = -L_ENOSYS;
         }
         break;
     }
@@ -4540,13 +5300,15 @@ void posix_syscall_dispatch(posix_regs64_t *r) {
     case LINUX_SYS_dup2:
     case LINUX_SYS_dup3: {
         int oldfd = (int)a0;
-        if (oldfd < 0 || oldfd >= POSIX_MAX_FDS || pp->fds[oldfd].type == FD_NONE) { ret = -L_EBADF; break; }
+        posix_fd_t oldsnap;
+        if (!posix_fd_snapshot(pp, oldfd, &oldsnap)) { ret = -L_EBADF; break; }
         int newfd = (nr == LINUX_SYS_dup) ? alloc_fd(pp, 0) : (int)a1;
         if (newfd < 0 || newfd >= POSIX_MAX_FDS) { ret = -L_EBADF; break; }
         if (newfd != oldfd) {
-            if (pp->fds[newfd].type != FD_NONE) sys_close_impl(pp, newfd);
-            pp->fds[newfd] = pp->fds[oldfd];
-            posix_fd_retain(&pp->fds[newfd]);
+            posix_fd_t cur_new;
+            if (posix_fd_snapshot(pp, newfd, &cur_new)) sys_close_impl(pp, newfd);
+            posix_fd_retain(&oldsnap);
+            posix_fd_publish(pp, newfd, &oldsnap);
         }
         ret = newfd;
         break;
@@ -4555,15 +5317,15 @@ void posix_syscall_dispatch(posix_regs64_t *r) {
     case LINUX_SYS_pipe2: {
         int rfd = alloc_fd(pp, 0);
         if (rfd < 0) { ret = rfd; break; }
-        pp->fds[rfd].type = FD_PIPE_RD;
         int wfd = alloc_fd(pp, rfd + 1);
-        if (wfd < 0) { pp->fds[rfd].type = FD_NONE; ret = wfd; break; }
+        if (wfd < 0) { release_fd(pp, rfd); ret = wfd; break; }
         posix_pipe_t *p = (posix_pipe_t *)kmalloc(sizeof(posix_pipe_t));
         uint8_t *pbuf = (uint8_t *)kmalloc(4096);
         if (!p || !pbuf) {
             if (p) kfree(p);
             if (pbuf) kfree(pbuf);
-            pp->fds[rfd].type = FD_NONE;
+            release_fd(pp, rfd);
+            release_fd(pp, wfd);
             ret = -L_ENOMEM;
             break;
         }
@@ -4573,13 +5335,23 @@ void posix_syscall_dispatch(posix_regs64_t *r) {
         p->readers = 1;
         p->writers = 1;
         spinlock_init(&p->lock);
-        pp->fds[rfd].pipe = p;
-        pp->fds[rfd].flags = (nr == LINUX_SYS_pipe2) ? (int)a1 : 0;
-        pp->fds[wfd].type = FD_PIPE_WR;
-        pp->fds[wfd].pipe = p;
-        pp->fds[wfd].flags = (nr == LINUX_SYS_pipe2) ? (int)a1 : 0;
+        posix_fd_t rf; memset(&rf, 0, sizeof(rf));
+        rf.type = FD_PIPE_RD;
+        rf.pipe = p;
+        rf.flags = (nr == LINUX_SYS_pipe2) ? (int)a1 : 0;
+        posix_fd_t wf; memset(&wf, 0, sizeof(wf));
+        wf.type = FD_PIPE_WR;
+        wf.pipe = p;
+        wf.flags = (nr == LINUX_SYS_pipe2) ? (int)a1 : 0;
+        posix_fd_publish(pp, rfd, &rf);
+        posix_fd_publish(pp, wfd, &wf);
         int fds_out[2] = { rfd, wfd };
-        if (u_copy_out(a0, fds_out, sizeof(fds_out)) < 0) { ret = -L_EFAULT; break; }
+        if (u_copy_out(a0, fds_out, sizeof(fds_out)) < 0) {
+            sys_close_impl(pp, rfd);
+            sys_close_impl(pp, wfd);
+            ret = -L_EFAULT;
+            break;
+        }
         ret = 0;
         break;
     }
@@ -4642,10 +5414,11 @@ void posix_syscall_dispatch(posix_regs64_t *r) {
             ms = (ms64 <= 0) ? 0u : (uint32_t)ms64;
         }
         while ((uint64_t)(timer_millis() - start) < ms) {
+            if (posix_is_exiting(pp)) { ret = -L_EINTR; break; }
             process_yield();
             timer_update();
         }
-        ret = 0;
+        if (ret != -L_EINTR) ret = 0;
         break;
     }
     case LINUX_SYS_sched_yield:
@@ -4703,9 +5476,12 @@ void posix_syscall_dispatch(posix_regs64_t *r) {
         if (fd < 0) { ret = fd; break; }
         posix_memfd_t *m = memfd_alloc();
         if (!m) { release_fd(pp, fd); ret = -L_ENOMEM; break; }
-        pp->fds[fd].type = FD_MEMFD;
-        pp->fds[fd].mfd = m;
-        pp->fds[fd].flags = ((int)a1 & 1) ? 02000000 : 0;
+        posix_fd_t nfd;
+        memset(&nfd, 0, sizeof(nfd));
+        nfd.type = FD_MEMFD;
+        nfd.mfd = m;
+        nfd.flags = ((int)a1 & 1) ? 02000000 : 0;
+        posix_fd_publish(pp, fd, &nfd);
         ret = fd;
         break;
     }
@@ -4762,32 +5538,22 @@ void posix_syscall_dispatch(posix_regs64_t *r) {
     } /* fall through for main thread */
     case LINUX_SYS_exit_group: {
         int code = (int)a0;
-        uint32_t esp32 = pp->exit_esp32;
         process_t *p = process_get_current();
         if (p && !process_has_explicit_return(p)) {
             code = posix_apply_udt_or_exit64(a0, true);
         }
-        for (int i = 3; i < POSIX_MAX_FDS; i++) {
-            if (pp->fds[i].type != FD_NONE) sys_close_impl(pp, i);
+        uint32_t self_tid = process_kernel_thread_self();
+        if (self_tid > 1u && self_tid != 0xFFFFFFFFu) {
+            __atomic_store_n(&pp->exit_code, code, __ATOMIC_RELEASE);
+            __atomic_store_n(&pp->exiting, true, __ATOMIC_RELEASE);
+            __atomic_add_fetch(&s_futex_gen, 1u, __ATOMIC_RELEASE);
+            process_kernel_thread_detach(p, self_tid);
+            __asm__ volatile("cli" ::: "memory");
+            posix_hi_kstack_mark_exit(pp->pid, r->fs_base, arch_mmu_get_root());
+            fire_clear_tid(pp->pid, self_tid);
+            process_kernel_thread_exit((void *)(uintptr_t)(uint32_t)code);
         }
-        for (int i = 0; i < POSIX_VRES_MAX; i++) {
-            if (s_vres[i].used && s_vres[i].pid == pp->pid) {
-                k_pml4_op(6, s_vres[i].base, s_vres[i].len, 0u);
-                s_vres[i].used = false;
-            }
-        }
-        posix_hi_kstack_cleanup_pid(pp->pid);
-        kfree(pp->fds);
-        pp->fds = NULL;
-        pp->used = false;
-        if (p) process_set_proc_exit_code(p, code);
-        process_set_last_exit_code(code);
-        if (esp32 != 0u) {
-            posix_exit_longmode64(esp32, code);
-        }
-        process_cleanup(p);
-        for (;;) process_yield();
-        break;
+        posix_exit_group_leader(pp, p, code);
     }
     case 90 /* chmod */:
     case 91 /* fchmod */:
@@ -4809,6 +5575,22 @@ void posix_syscall_dispatch(posix_regs64_t *r) {
         break;
     }
 
+    if (pp && __atomic_load_n(&pp->exiting, __ATOMIC_ACQUIRE)) {
+        uint32_t self_tid = process_kernel_thread_self();
+        if (self_tid > 1u && self_tid != 0xFFFFFFFFu) {
+            process_t *curp = process_get_current();
+            process_kernel_thread_detach(curp, self_tid);
+            __asm__ volatile("cli" ::: "memory");
+            posix_hi_kstack_mark_exit(pp->pid, r->fs_base, arch_mmu_get_root());
+            fire_clear_tid(pp->pid, self_tid);
+            process_kernel_thread_exit((void *)(uintptr_t)(uint32_t)__atomic_load_n(&pp->exit_code, __ATOMIC_ACQUIRE));
+        } else {
+            process_t *curp = process_get_current();
+            int code = __atomic_load_n(&pp->exit_code, __ATOMIC_ACQUIRE);
+            posix_exit_group_leader(pp, curp, code);
+        }
+    }
+
     r->rax = (uint64_t)ret;
 }
 
@@ -4822,6 +5604,27 @@ static uint32_t syscall_posix_enter64(uint32_t num, uint32_t argc, uint32_t *arg
     uint32_t fs_base   = (argc >= 3u) ? argv[2] : 0u;
     const char *epath  = (argc >= 4u) ? (const char *)(uintptr_t)argv[3] : NULL;
 
+    process_t *curp = process_get_current();
+    uint32_t cur_pid = curp ? curp->pid : 0u;
+    if (cur_pid != 0u) {
+        posix_proc_t stale_same;
+        bool had_same = false;
+        spin_lock(&s_procs_lock);
+        for (int i = 0; i < POSIX_MAX_PROCS; i++) {
+            if (s_procs[i].used && s_procs[i].pid == cur_pid) {
+                stale_same = s_procs[i];
+                s_procs[i].fds = NULL;
+                s_procs[i].pid = 0u;
+                s_procs[i].used = false;
+                had_same = true;
+                break;
+            }
+        }
+        spin_unlock(&s_procs_lock);
+        if (had_same) {
+            posix_free_proc_resources_detached(&stale_same);
+        }
+    }
     posix_proc_t *pp = get_posix_proc();
     if (pp && epath) k_strcpy_s(pp->exec_path, sizeof(pp->exec_path), epath);
     int id_ok = k_enable_identity_window(0x10000000u, 0x30000000u);
@@ -5022,6 +5825,8 @@ int kmd_main_init(void) {
     spinlock_init(&s_unix_listeners_lock);
     spinlock_init(&s_memfds_lock);
     spinlock_init(&s_hi_kstacks_lock);
+    spinlock_init(&s_fmap_lock);
+    spinlock_init(&s_ctids_lock);
     memset(s_procs, 0, sizeof(s_procs));
     memset(s_unix_listeners, 0, sizeof(s_unix_listeners));
     memset(s_memfds, 0, sizeof(s_memfds));

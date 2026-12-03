@@ -260,14 +260,37 @@ int loader64_main(int argc, char **argv) {
     uint8_t *rp = (uint8_t *)(uintptr_t)rand_ptr;
     for (int i = 0; i < 16; i++) rp[i] = (uint8_t)(0xA5 ^ (i * 17));
 
-    const char *envs[4] = {
+    char ld_lib_env[384];
+    {
+        const char *pfx = "LD_LIBRARY_PATH=";
+        const char *sfx = "/applications/ff:/usr/lib:/lib";
+        size_t pfx_len = s_len(pfx);
+        size_t sfx_len = s_len(sfx);
+        const char *slash = NULL;
+        for (const char *q = prog_path; q && *q; q++) {
+            if (*q == '/') slash = q;
+        }
+        size_t dir_len = (slash && slash > prog_path) ? (size_t)(slash - prog_path) : 0u;
+        size_t pos = 0u;
+        mem_copy(ld_lib_env + pos, pfx, pfx_len);
+        pos += pfx_len;
+        if (dir_len > 0u && pos + dir_len + 1u + sfx_len + 1u < sizeof(ld_lib_env)) {
+            mem_copy(ld_lib_env + pos, prog_path, dir_len);
+            pos += dir_len;
+            ld_lib_env[pos++] = ':';
+        }
+        mem_copy(ld_lib_env + pos, sfx, sfx_len + 1u);
+    }
+
+    const char *envs[5] = {
         "PATH=/bin:/applications:/usr/bin",
         "HOME=/",
         "TMPDIR=/tmp",
-        "DISPLAY=:0"
+        "DISPLAY=:0",
+        ld_lib_env
     };
-    uint64_t env_ptrs[4];
-    for (int i = 3; i >= 0; i--) {
+    uint64_t env_ptrs[5];
+    for (int i = 4; i >= 0; i--) {
         size_t l = s_len(envs[i]) + 1u;
         sp -= (uint32_t)l;
         mem_copy((void *)(uintptr_t)sp, envs[i], l);
@@ -302,7 +325,7 @@ int loader64_main(int argc, char **argv) {
         AT_NULL,   0ULL
     };
     size_t aux_qwords = sizeof(auxv) / sizeof(uint64_t);
-    size_t total_qwords = 1u + (size_t)prog_argc + 1u + 4u + 1u + aux_qwords;
+    size_t total_qwords = 1u + (size_t)prog_argc + 1u + 5u + 1u + aux_qwords;
     if (total_qwords & 1u) sp -= 8u; /* ensure 16-byte alignment at RSP */
 
     sp -= (uint32_t)(total_qwords * 8u);
@@ -311,7 +334,7 @@ int loader64_main(int argc, char **argv) {
     stk[k++] = (uint64_t)prog_argc;
     for (int i = 0; i < prog_argc; i++) stk[k++] = arg_ptrs[i];
     stk[k++] = 0ULL;
-    for (int i = 0; i < 4; i++) stk[k++] = env_ptrs[i];
+    for (int i = 0; i < 5; i++) stk[k++] = env_ptrs[i];
     stk[k++] = 0ULL;
     for (size_t i = 0; i < aux_qwords; i++) stk[k++] = auxv[i];
 

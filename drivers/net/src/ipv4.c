@@ -149,7 +149,7 @@ void ip4_receive(const void *packet, uint16_t len) {
     if (hdr->protocol == IPPROTO_ICMP) {
         icmp_receive(src_ip, ttl, payload, payload_len);
     } else if (hdr->protocol == IPPROTO_UDP) {
-        udp_receive(src_ip, payload, payload_len);
+        udp_receive(src_ip, dst_ip, payload, payload_len);
     } else if (hdr->protocol == IPPROTO_TCP) {
         tcp_receive(src_ip, dst_ip, payload, payload_len,
                     rtl8139_get_hw_mss(), 1000u, 8000u, 5u, 2000u);

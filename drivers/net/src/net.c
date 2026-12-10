@@ -5,6 +5,7 @@
 #include <net/ethernet.h>
 #include <net/arp.h>
 #include <net/icmp.h>
+#include <net/ipv6.h>
 #include <net/udp.h>
 #include <net/tcp.h>
 #include <net/socket.h>
@@ -123,6 +124,13 @@ static void net_free_configured_buffers(net_shared_ctx_t *ctx) {
         }
         kfree(ctx->arp_table);
     }
+    if (ctx->ndp_table) {
+        for (size_t i = 0; i < ctx->ndp_table_capacity; i++) {
+            mac_free(&ctx->ndp_table[i].mac);
+        }
+        kfree(ctx->ndp_table);
+    }
+    kfree(ctx->icmp6_queue);
     kfree(ctx->udp_table);
     kfree(ctx->dns_queue);
     if (ctx->icmp_queue) {
@@ -155,6 +163,8 @@ static void net_free_configured_buffers(net_shared_ctx_t *ctx) {
         ctx->tx_buffers_count = 0;
     }
     ctx->arp_table = NULL;
+    ctx->ndp_table = NULL;
+    ctx->icmp6_queue = NULL;
     ctx->udp_table = NULL;
     ctx->dns_queue = NULL;
     ctx->icmp_queue = NULL;
@@ -226,6 +236,7 @@ bool net_init(void) {
     loopback_init();
     arp_init();
     icmp_init();
+    ipv6_init();
     udp_init();
     tcp_init();
     socket_subsystem_init();
@@ -234,6 +245,8 @@ bool net_init(void) {
         const uint8_t *mac = rtl8139_get_mac(&hw_mac_len);
         mac_set(&ctx->default_if.mac, mac, hw_mac_len);
         ctx->default_if.link_up = true;
+        ipv6_configure_from_mac(mac, hw_mac_len);
+        icmpv6_send_rs();
         char *mac_str = mac_format_dyn(&ctx->default_if.mac);
         printf("[net] %s init SUCCESS, MAC: %s\n", nic_get_driver_name(), mac_str ? mac_str : "unknown");
         if (mac_str) kfree(mac_str);
@@ -266,7 +279,9 @@ bool net_init(void) {
         }
     } else {
         ctx->default_if.link_up = false;
-        printf("[net] NIC init FAILED, link is down\n");
+        ctx->default_if.ip = IP4_ADDR(127, 0, 0, 1);
+        ctx->default_if.netmask = IP4_ADDR(255, 0, 0, 0);
+        printf("[net] No PCI NIC detected; running in loopback-only mode (127.0.0.1 / ::1)\n");
     }
 
     return true;

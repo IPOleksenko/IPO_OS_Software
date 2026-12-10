@@ -65,8 +65,8 @@ fi
 
 # 3. Ensure libipo_wayland_host.so is first in dependentlibs.list
 if [ -f "$STAGE/applications/ff/dependentlibs.list" ]; then
-  if ! head -n 1 "$STAGE/applications/ff/dependentlibs.list" | grep -qx 'libipo_wayland_host.so'; then
-    grep -vx 'libipo_wayland_host.so' "$STAGE/applications/ff/dependentlibs.list" > /tmp/deplibs.tmp || true
+  if ! head -n 1 "$STAGE/applications/ff/dependentlibs.list" | tr -d '\r' | grep -qx 'libipo_wayland_host.so'; then
+    tr -d '\r' < "$STAGE/applications/ff/dependentlibs.list" | grep -vx 'libipo_wayland_host.so' > /tmp/deplibs.tmp || true
     { echo 'libipo_wayland_host.so'; cat /tmp/deplibs.tmp; } > "$STAGE/applications/ff/dependentlibs.list"
     rm -f /tmp/deplibs.tmp
   fi

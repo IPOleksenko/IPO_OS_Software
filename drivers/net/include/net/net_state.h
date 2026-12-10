@@ -4,6 +4,7 @@
 #include <stdint.h>
 #include <stdbool.h>
 #include <net/net.h>
+#include <net/ipv6.h>
 #include <net/icmp.h>
 #include <driver/net/rtl8139.h>
 
@@ -44,6 +45,7 @@ typedef struct {
 typedef struct {
     uint32_t magic;
     net_if_t default_if;
+    net_if6_t if6;
     rtl8139_dev_t rtl_dev;
     uint8_t *rx_buffer;
     size_t   rx_buffer_size;
@@ -55,6 +57,8 @@ typedef struct {
     struct udp_socket *udp_sockets;
     arp_entry_t *arp_table;
     size_t arp_table_capacity;
+    ndp_entry_t *ndp_table;
+    size_t ndp_table_capacity;
     udp_socket_t *udp_table;
     size_t udp_table_capacity;
     dns_reply_entry_t *dns_queue;
@@ -63,6 +67,9 @@ typedef struct {
     icmp_echo_reply_t *icmp_queue;
     size_t icmp_queue_capacity;
     size_t icmp_q_idx;
+    icmp6_echo_reply_t *icmp6_queue;
+    size_t icmp6_queue_capacity;
+    size_t icmp6_q_idx;
     struct loopback_packet *loop_head;
     struct loopback_packet *loop_tail;
     loopback_slot_t *loop_slots;

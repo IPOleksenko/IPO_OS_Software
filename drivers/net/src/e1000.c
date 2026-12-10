@@ -199,7 +199,7 @@ static bool e1000_hw_init(void) {
     e1k_wr(E1000_REG_RDLEN, E1000_RX_DESC_CNT * (uint32_t)sizeof(e1000_rx_desc_t));
     e1k_wr(E1000_REG_RDH, 0u);
     e1k_wr(E1000_REG_RDT, E1000_RX_DESC_CNT - 1u);
-    e1k_wr(E1000_REG_RCTL, (1u << 1) | (1u << 15) | (1u << 26)); /* EN | BAM | SECRC (2048B) */
+    e1k_wr(E1000_REG_RCTL, (1u << 1) | (1u << 4) | (1u << 15) | (1u << 26)); /* EN | MPE | BAM | SECRC (2048B) */
 
     /* Setup TX ring */
     e1k_wr(E1000_REG_TDBAL, (uint32_t)s_e1k.tx_descs_phys);

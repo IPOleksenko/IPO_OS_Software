@@ -23,6 +23,8 @@ extern int ipo_libc_socket_is_fd(int fd) __attribute__((weak));
 extern ssize_t ipo_libc_socket_read(int fd, void *buf, size_t count) __attribute__((weak));
 extern ssize_t ipo_libc_socket_write(int fd, const void *buf, size_t count) __attribute__((weak));
 extern int ipo_libc_socket_close(int fd) __attribute__((weak));
+extern short ipo_libc_socket_poll_mask(int fd) __attribute__((weak));
+extern int ipo_libc_socket_fcntl(int fd, int cmd, long arg) __attribute__((weak));
 extern ssize_t ipo_libc_stdin_read(void *buf, size_t count) __attribute__((weak));
 
 static int is_socket_fd(int fd) {
@@ -1034,6 +1036,9 @@ int ipo_libc_fd_fcntl(int fd, int cmd, long arg) {
     ensure_fd_init_locked();
     if ((size_t)fd >= s_fd_slots_cap || !s_fd_slots[fd].ofd) {
         pthread_mutex_unlock(&s_fd_lock);
+        if (is_socket_fd(fd) && ipo_libc_socket_fcntl) {
+            return ipo_libc_socket_fcntl(fd, cmd, arg);
+        }
         errno = EBADF;
         return -1;
     }
@@ -1075,7 +1080,8 @@ static short fd_poll_ready_mask(int fd) {
     if (fd < 0) return 0;
     ipo_ofd_t *ofd = ofd_acquire_for_fd(fd);
     if (!ofd) {
-        return is_socket_fd(fd) ? (POLLIN | POLLOUT) : POLLNVAL;
+        if (!is_socket_fd(fd)) return POLLNVAL;
+        return ipo_libc_socket_poll_mask ? ipo_libc_socket_poll_mask(fd) : (POLLIN | POLLOUT);
     }
     short mask = 0;
     switch (ofd->kind) {

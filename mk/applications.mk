@@ -5,7 +5,8 @@
 .PHONY: applications clean-applications
 
 APPS_SRCS_RAW    := $(shell find $(APPS_DIR) -maxdepth 2 -name "*.c" -type f)
-GENERIC_APP_SRCS := $(filter-out $(APPS_DIR)/tcc/% $(APPS_DIR)/lua/% $(APPS_DIR)/micropython/% $(APPS_DIR)/nasm/% $(APPS_DIR)/doom/% $(APPS_DIR)/wolf3d/% $(APPS_DIR)/quake/% $(APPS_DIR)/git/% $(APPS_DIR)/pacman/% $(APPS_DIR)/donkey_kong/% $(APPS_DIR)/pokered/% $(APPS_DIR)/tetris/% $(APPS_DIR)/mario/% $(APPS_DIR)/zelda/% $(APPS_DIR)/invaders/% $(APPS_DIR)/spacewar/% $(APPS_DIR)/binfmt/% $(APPS_DIR)/elf_loader/% $(APPS_DIR)/elf64_loader/% $(APPS_DIR)/SENSE-The-Game/%, $(APPS_SRCS_RAW))
+GENERIC_APP_SRCS := $(filter-out $(APPS_DIR)/tcc/% $(APPS_DIR)/lua/% $(APPS_DIR)/micropython/% $(APPS_DIR)/nasm/% $(APPS_DIR)/doom/% $(APPS_DIR)/wolf3d/% $(APPS_DIR)/quake/% $(APPS_DIR)/git/% $(APPS_DIR)/pacman/% $(APPS_DIR)/donkey_kong/% $(APPS_DIR)/pokered/% $(APPS_DIR)/tetris/% $(APPS_DIR)/mario/% $(APPS_DIR)/zelda/% $(APPS_DIR)/invaders/% $(APPS_DIR)/spacewar/% $(APPS_DIR)/binfmt/% $(APPS_DIR)/elf_loader/% $(APPS_DIR)/elf64_loader/% $(APPS_DIR)/SENSE-The-Game/% $(APPS_DIR)/ashen_realms/%, $(APPS_SRCS_RAW))
+include $(APPS_DIR)/ashen_realms/ashen.mk
 SENSE_PORT_DIR   := $(APPS_DIR)/SENSE-The-Game
 SENSE_UPSTREAM   := $(THIRD_PARTY_DIR)/SENSE-The-Game/app/src/main
 SENSE_CPP_DIR    := $(SENSE_UPSTREAM)/cpp
@@ -32,7 +33,8 @@ APPS_BINS        := $(patsubst $(APPS_DIR)/%.c, $(APPS_BUILD)/%.bin, $(GENERIC_A
                     $(if $(SENSE_HAVE_UPSTREAM),$(SENSE_STAMP)) \
                     $(APPS_BUILD)/binfmt/binfmt.bin \
                     $(APPS_BUILD)/elf_loader/elf_loader.bin \
-                    $(APPS_BUILD)/elf64_loader/elf64_loader.bin
+                    $(APPS_BUILD)/elf64_loader/elf64_loader.bin \
+                    $(ASHEN_BINS)
 
 APP_ENTRY_OBJ    := $(APPS_BUILD)/entry.o
 

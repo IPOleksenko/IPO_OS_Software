@@ -17,7 +17,13 @@ uint32_t timer_millis(void) {
 }
 
 uint64_t timer_nanos(void) {
-    return ipo_nanos();
+    uint64_t ns = ipo_nanos();
+    if (ns != 0ULL) return ns;
+    ipo_timespec_t ts;
+    if (ipo_clock_gettime(IPO_CLOCK_MONOTONIC, &ts) == 0) {
+        return ts.tv_sec * 1000000000ULL + ts.tv_nsec;
+    }
+    return (uint64_t)timer_millis() * 1000000ULL;
 }
 
 uint32_t timer_seconds(void) {
@@ -30,7 +36,10 @@ uint32_t timer_elapsed_ms(uint32_t start_ms) {
 }
 
 uint64_t timer_elapsed_ns(uint64_t start_ns) {
-    return ipo_elapsed_ns(start_ns);
+    uint64_t elapsed = ipo_elapsed_ns(start_ns);
+    if (elapsed != 0ULL) return elapsed;
+    uint64_t now = timer_nanos();
+    return (now >= start_ns) ? (now - start_ns) : 0ULL;
 }
 
 int timer_after(uint32_t start_ms, uint32_t delay_ms) {

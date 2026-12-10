@@ -7,18 +7,25 @@
 #include <net/tcp.h>
 #include <net/dyn_buf.h>
 
+#define IPO_SOCK_FD_BASE 512
+
 #define AF_UNSPEC 0
 #define AF_INET   2
+#define AF_INET6  10
 #define PF_INET   AF_INET
+#define PF_INET6  AF_INET6
 
 #define SOCK_STREAM   1
 #define SOCK_DGRAM    2
 #define SOCK_RAW      3
 #define SOCK_NONBLOCK 0x800
+#define SOCK_CLOEXEC  0x80000
 
-#define IPPROTO_IP  0
-#define IPPROTO_TCP 6
-#define IPPROTO_UDP 17
+#define IPPROTO_IP     0
+#define IPPROTO_TCP    6
+#define IPPROTO_UDP    17
+#define IPPROTO_IPV6   41
+#define IPPROTO_ICMPV6 58
 
 #define INADDR_ANY       0x00000000u
 #define INADDR_LOOPBACK  0x7F000001u
@@ -46,27 +53,6 @@ struct sockaddr_in {
     char           sin_zero[8];
 };
 
-/* High-level socket descriptor state */
-typedef struct socket {
-    int          fd;
-    int          domain;
-    int          type;
-    int          protocol;
-    bool         in_use;
-    bool         is_listening;
-    bool         nonblock;
-    int          backlog_limit;
-
-    tcp_tcb_t   *tcb;
-
-    /* Associated endpoints */
-    ip4_addr_t   bound_ip;
-    uint16_t     bound_port;
-
-    /* Dynamic string endpoint allowing arbitrary length hostnames or IPs */
-    dyn_str_t    remote_endpoint_str;
-} socket_t;
-
 /* POSIX-like Socket API */
 int     socket(int domain, int type, int protocol);
 int     bind(int sockfd, const struct sockaddr *addr, socklen_t addrlen);
@@ -85,4 +71,3 @@ int     connect_endpoint(int sockfd, const char *host_or_ip, uint16_t port);
 void    socket_subsystem_init(void);
 
 #endif /* IPO_NET_SOCKET_H */
-

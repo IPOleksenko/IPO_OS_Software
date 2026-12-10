@@ -3,6 +3,7 @@
 #include <driver/net/pci.h>
 #include <net/ethernet.h>
 #include <net/net.h>
+#include <net/ipv6.h>
 #include <net/net_lock.h>
 #include <net/net_state.h>
 #include <net/dns.h>
@@ -23,13 +24,32 @@ extern void ipo_unregister_syscall(uint32_t num);
 extern bool ipo_syscall_user_buf_ok(const void *ptr, uint32_t length);
 extern bool ipo_syscall_user_str_ok(const char *s);
 
+#define IPO_SYSCALL_NET_SENDTO        0x2200u
+#define IPO_SYSCALL_NET_RECVFROM      0x2201u
+#define IPO_SYSCALL_NET_SETSOCKOPT    0x2202u
+#define IPO_SYSCALL_NET_GETSOCKOPT    0x2203u
+#define IPO_SYSCALL_NET_GETSOCKNAME   0x2204u
+#define IPO_SYSCALL_NET_GETPEERNAME   0x2205u
+#define IPO_SYSCALL_NET_SHUTDOWN      0x2206u
+#define IPO_SYSCALL_NET_POLL_FD       0x2207u
+#define IPO_SYSCALL_NET_FCNTL         0x2208u
+#define IPO_SYSCALL_NET_GET_IF6       0x2209u
+#define IPO_SYSCALL_NET_SET_IP6       0x220Au
+#define IPO_SYSCALL_NET_ICMP6_PING    0x220Bu
+
 uint32_t g_rtl8139_chan_id = 0u;
 static uint32_t s_rtl8139_ext_id = 0u;
+static uint32_t s_ipv6_ext_id = 0u;
 static driver_t s_rtl8139_drv;
 
+static size_t sockaddr_min_len(const struct sockaddr *sa, socklen_t len) {
+    if (!sa || len < sizeof(uint16_t)) return 0u;
+    if (sa->sa_family == AF_INET6) return sizeof(struct sockaddr_in6_k);
+    return sizeof(struct sockaddr_in);
+}
+
 /* ============================================================================
- * Dynamic Network Syscall Handlers (registered when rtl8139.kmd is loaded,
- * unregistered when rtl8139.kmd is unloaded)
+ * Dynamic Network Syscall Handlers (0x1090..0x109F and 0x2200..0x220B)
  * ============================================================================ */
 
 static uint32_t kmd_sys_net_dns_resolve(uint32_t num, uint32_t argc, uint32_t *argv) {
@@ -101,13 +121,18 @@ static uint32_t kmd_sys_net_socket(uint32_t num, uint32_t argc, uint32_t *argv) 
 
 static uint32_t kmd_sys_net_bind(uint32_t num, uint32_t argc, uint32_t *argv) {
     (void)num;
-    if (argc < 3u || !argv || !argv[1] || argv[2] < sizeof(struct sockaddr_in)) return (uint32_t)-1;
+    if (argc < 3u || !argv || !argv[1] || argv[2] < sizeof(struct sockaddr_in)) return (uint32_t)-22;
     const void *user_addr = (const void *)(uintptr_t)argv[1];
-    if (!ipo_syscall_user_buf_ok(user_addr, sizeof(struct sockaddr_in))) return (uint32_t)-1;
-    struct sockaddr_in address;
-    memcpy(&address, user_addr, sizeof(address));
+    socklen_t alen = (socklen_t)argv[2];
+    if (alen > 128u) alen = 128u;
+    if (!ipo_syscall_user_buf_ok(user_addr, alen)) return (uint32_t)-14;
+    uint8_t addrbuf[128];
+    memset(addrbuf, 0, sizeof(addrbuf));
+    memcpy(addrbuf, user_addr, alen);
+    size_t need = sockaddr_min_len((const struct sockaddr *)addrbuf, alen);
+    if (need == 0u || alen < need) return (uint32_t)-22;
     net_lock_acquire();
-    int rc = bind((int)argv[0], (const struct sockaddr *)&address, sizeof(address));
+    int rc = bind((int)argv[0], (const struct sockaddr *)addrbuf, alen);
     net_lock_release();
     return (uint32_t)rc;
 }
@@ -124,32 +149,46 @@ static uint32_t kmd_sys_net_listen(uint32_t num, uint32_t argc, uint32_t *argv) 
 static uint32_t kmd_sys_net_accept(uint32_t num, uint32_t argc, uint32_t *argv) {
     (void)num;
     if (argc < 4u || !argv) return (uint32_t)-1;
-    if (argv[1] && !ipo_syscall_user_buf_ok((void *)(uintptr_t)argv[1], sizeof(struct sockaddr_in))) return (uint32_t)-1;
-    if (argv[2] && !ipo_syscall_user_buf_ok((void *)(uintptr_t)argv[2], sizeof(socklen_t))) return (uint32_t)-1;
-    struct sockaddr_in address;
-    socklen_t address_len = sizeof(address);
+    socklen_t cap = 0u;
+    if (argv[1] && argv[2]) {
+        if (!ipo_syscall_user_buf_ok((void *)(uintptr_t)argv[2], sizeof(socklen_t))) return (uint32_t)-14;
+        cap = *(socklen_t *)(uintptr_t)argv[2];
+        if (cap > 128u) cap = 128u;
+        if (cap > 0u && !ipo_syscall_user_buf_ok((void *)(uintptr_t)argv[1], cap)) return (uint32_t)-14;
+    } else if (argv[1]) {
+        cap = sizeof(struct sockaddr_in);
+        if (!ipo_syscall_user_buf_ok((void *)(uintptr_t)argv[1], cap)) return (uint32_t)-14;
+    }
+    uint8_t addrbuf[128];
+    socklen_t out_len = cap;
     net_lock_acquire();
     int client_fd = accept_timeout((int)argv[0],
-                                   argv[1] ? (struct sockaddr *)&address : NULL,
-                                   argv[1] ? &address_len : NULL,
+                                   argv[1] ? (struct sockaddr *)addrbuf : NULL,
+                                   argv[1] ? &out_len : NULL,
                                    argv[3]);
     net_lock_release();
     if (client_fd >= 0 && argv[1]) {
-        memcpy((void *)(uintptr_t)argv[1], &address, sizeof(address));
-        if (argv[2]) *(socklen_t *)(uintptr_t)argv[2] = address_len;
+        socklen_t cpy = (out_len < cap) ? out_len : cap;
+        if (cpy > 0u) memcpy((void *)(uintptr_t)argv[1], addrbuf, cpy);
+        if (argv[2]) *(socklen_t *)(uintptr_t)argv[2] = out_len;
     }
     return (uint32_t)client_fd;
 }
 
 static uint32_t kmd_sys_net_connect(uint32_t num, uint32_t argc, uint32_t *argv) {
     (void)num;
-    if (argc < 3u || !argv || !argv[1] || argv[2] < sizeof(struct sockaddr_in)) return (uint32_t)-1;
+    if (argc < 3u || !argv || !argv[1] || argv[2] < sizeof(struct sockaddr_in)) return (uint32_t)-22;
     const void *user_addr = (const void *)(uintptr_t)argv[1];
-    if (!ipo_syscall_user_buf_ok(user_addr, sizeof(struct sockaddr_in))) return (uint32_t)-1;
-    struct sockaddr_in address;
-    memcpy(&address, user_addr, sizeof(address));
+    socklen_t alen = (socklen_t)argv[2];
+    if (alen > 128u) alen = 128u;
+    if (!ipo_syscall_user_buf_ok(user_addr, alen)) return (uint32_t)-14;
+    uint8_t addrbuf[128];
+    memset(addrbuf, 0, sizeof(addrbuf));
+    memcpy(addrbuf, user_addr, alen);
+    size_t need = sockaddr_min_len((const struct sockaddr *)addrbuf, alen);
+    if (need == 0u || alen < need) return (uint32_t)-22;
     net_lock_acquire();
-    int rc = connect((int)argv[0], (const struct sockaddr *)&address, sizeof(address));
+    int rc = connect((int)argv[0], (const struct sockaddr *)addrbuf, alen);
     net_lock_release();
     return (uint32_t)rc;
 }
@@ -251,6 +290,225 @@ static uint32_t kmd_sys_net_set_ip(uint32_t num, uint32_t argc, uint32_t *argv) 
     return 0u;
 }
 
+/* Extended Dual-Stack & Socket Syscalls (0x2200..0x220B) */
+
+static uint32_t kmd_sys_net_sendto(uint32_t num, uint32_t argc, uint32_t *argv) {
+    (void)num;
+    if (argc < 6u || !argv || !argv[1] || argv[2] == 0u || argv[2] > 65507u) return (uint32_t)-22;
+    const void *user_buf = (const void *)(uintptr_t)argv[1];
+    if (!ipo_syscall_user_buf_ok(user_buf, argv[2])) return (uint32_t)-14;
+
+    uint8_t addrbuf[128];
+    bool has_addr = (argv[4] != 0u && argv[5] > 0u);
+    socklen_t alen = (socklen_t)argv[5];
+    if (has_addr) {
+        if (alen > 128u) alen = 128u;
+        if (!ipo_syscall_user_buf_ok((const void *)(uintptr_t)argv[4], alen)) return (uint32_t)-14;
+        memset(addrbuf, 0, sizeof(addrbuf));
+        memcpy(addrbuf, (const void *)(uintptr_t)argv[4], alen);
+    }
+
+    void *kbuf = kmalloc(argv[2]);
+    if (!kbuf) return (uint32_t)-12;
+    memcpy(kbuf, user_buf, argv[2]);
+
+    net_lock_acquire();
+    ssize_t rc = socket_sendto((int)argv[0], kbuf, argv[2], (int)argv[3],
+                               has_addr ? (const struct sockaddr *)addrbuf : NULL, alen);
+    net_lock_release();
+    kfree(kbuf);
+    return (uint32_t)rc;
+}
+
+static uint32_t kmd_sys_net_recvfrom(uint32_t num, uint32_t argc, uint32_t *argv) {
+    (void)num;
+    if (argc < 6u || !argv || !argv[1] || argv[2] == 0u) return (uint32_t)-22;
+    void *user_buf = (void *)(uintptr_t)argv[1];
+    if (!ipo_syscall_user_buf_ok(user_buf, argv[2])) return (uint32_t)-14;
+
+    socklen_t cap = 0u;
+    if (argv[4] && argv[5]) {
+        if (!ipo_syscall_user_buf_ok((void *)(uintptr_t)argv[5], sizeof(socklen_t))) return (uint32_t)-14;
+        cap = *(socklen_t *)(uintptr_t)argv[5];
+        if (cap > 128u) cap = 128u;
+        if (cap > 0u && !ipo_syscall_user_buf_ok((void *)(uintptr_t)argv[4], cap)) return (uint32_t)-14;
+    }
+
+    void *kbuf = kmalloc(argv[2]);
+    if (!kbuf) return (uint32_t)-12;
+
+    uint8_t addrbuf[128];
+    socklen_t out_len = cap;
+    net_lock_acquire();
+    ssize_t rc = socket_recvfrom((int)argv[0], kbuf, argv[2], (int)argv[3],
+                                 argv[4] ? (struct sockaddr *)addrbuf : NULL,
+                                 argv[4] ? &out_len : NULL);
+    net_lock_release();
+
+    if (rc > 0) {
+        memcpy(user_buf, kbuf, (size_t)rc);
+        if (argv[4] && argv[5]) {
+            socklen_t cpy = (out_len < cap) ? out_len : cap;
+            if (cpy > 0u) memcpy((void *)(uintptr_t)argv[4], addrbuf, cpy);
+            *(socklen_t *)(uintptr_t)argv[5] = out_len;
+        }
+    }
+    kfree(kbuf);
+    return (uint32_t)rc;
+}
+
+static uint32_t kmd_sys_net_setsockopt(uint32_t num, uint32_t argc, uint32_t *argv) {
+    (void)num;
+    if (argc < 5u || !argv || !argv[3] || argv[4] == 0u || argv[4] > 64u) return (uint32_t)-22;
+    if (!ipo_syscall_user_buf_ok((const void *)(uintptr_t)argv[3], argv[4])) return (uint32_t)-14;
+    uint8_t optbuf[64];
+    memcpy(optbuf, (const void *)(uintptr_t)argv[3], argv[4]);
+    net_lock_acquire();
+    int rc = socket_setsockopt((int)argv[0], (int)argv[1], (int)argv[2], optbuf, (socklen_t)argv[4]);
+    net_lock_release();
+    return (uint32_t)rc;
+}
+
+static uint32_t kmd_sys_net_getsockopt(uint32_t num, uint32_t argc, uint32_t *argv) {
+    (void)num;
+    if (argc < 5u || !argv || !argv[3] || !argv[4]) return (uint32_t)-22;
+    if (!ipo_syscall_user_buf_ok((void *)(uintptr_t)argv[4], sizeof(socklen_t))) return (uint32_t)-14;
+    socklen_t len = *(socklen_t *)(uintptr_t)argv[4];
+    if (len == 0u || len > 64u) return (uint32_t)-22;
+    if (!ipo_syscall_user_buf_ok((void *)(uintptr_t)argv[3], len)) return (uint32_t)-14;
+    uint8_t optbuf[64];
+    net_lock_acquire();
+    int rc = socket_getsockopt((int)argv[0], (int)argv[1], (int)argv[2], optbuf, &len);
+    net_lock_release();
+    if (rc == 0) {
+        memcpy((void *)(uintptr_t)argv[3], optbuf, len);
+        *(socklen_t *)(uintptr_t)argv[4] = len;
+    }
+    return (uint32_t)rc;
+}
+
+static uint32_t kmd_sys_net_getname(uint32_t num, uint32_t argc, uint32_t *argv) {
+    if (argc < 3u || !argv || !argv[1] || !argv[2]) return (uint32_t)-22;
+    if (!ipo_syscall_user_buf_ok((void *)(uintptr_t)argv[2], sizeof(socklen_t))) return (uint32_t)-14;
+    socklen_t cap = *(socklen_t *)(uintptr_t)argv[2];
+    if (cap > 128u) cap = 128u;
+    if (cap == 0u || !ipo_syscall_user_buf_ok((void *)(uintptr_t)argv[1], cap)) return (uint32_t)-14;
+    uint8_t addrbuf[128];
+    socklen_t out_len = cap;
+    net_lock_acquire();
+    int rc = (num == IPO_SYSCALL_NET_GETPEERNAME)
+           ? socket_getpeername((int)argv[0], (struct sockaddr *)addrbuf, &out_len)
+           : socket_getsockname((int)argv[0], (struct sockaddr *)addrbuf, &out_len);
+    net_lock_release();
+    if (rc == 0) {
+        socklen_t cpy = (out_len < cap) ? out_len : cap;
+        memcpy((void *)(uintptr_t)argv[1], addrbuf, cpy);
+        *(socklen_t *)(uintptr_t)argv[2] = out_len;
+    }
+    return (uint32_t)rc;
+}
+
+static uint32_t kmd_sys_net_shutdown(uint32_t num, uint32_t argc, uint32_t *argv) {
+    (void)num;
+    if (argc < 2u || !argv) return (uint32_t)-22;
+    net_lock_acquire();
+    int rc = socket_shutdown((int)argv[0], (int)argv[1]);
+    net_lock_release();
+    return (uint32_t)rc;
+}
+
+static uint32_t kmd_sys_net_poll_fd(uint32_t num, uint32_t argc, uint32_t *argv) {
+    (void)num;
+    if (argc < 1u || !argv) return 0x0020u; /* POLLNVAL */
+    net_lock_acquire();
+    short mask = socket_poll_mask((int)argv[0]);
+    net_lock_release();
+    return (uint32_t)(uint16_t)mask;
+}
+
+static uint32_t kmd_sys_net_fcntl(uint32_t num, uint32_t argc, uint32_t *argv) {
+    (void)num;
+    if (argc < 2u || !argv) return (uint32_t)-22;
+    uint32_t op = argv[1];
+    net_lock_acquire();
+    int rc = -22;
+    if (op == 0u) { /* is valid */
+        rc = socket_is_valid((int)argv[0]) ? 1 : 0;
+    } else if (op == 1u) { /* get nonblock */
+        bool nb = false;
+        rc = socket_get_nonblock((int)argv[0], &nb) ? (nb ? 1 : 0) : -9;
+    } else if (op == 2u && argc >= 3u) { /* set nonblock */
+        rc = socket_set_nonblock((int)argv[0], argv[2] != 0u);
+    }
+    net_lock_release();
+    return (uint32_t)rc;
+}
+
+static uint32_t kmd_sys_net_get_if6(uint32_t num, uint32_t argc, uint32_t *argv) {
+    (void)num;
+    if (argc < 1u || !argv || !argv[0]) return 0u;
+    net_if6_t *out = (net_if6_t *)(uintptr_t)argv[0];
+    if (!ipo_syscall_user_buf_ok(out, sizeof(*out))) return 0u;
+    net_lock_acquire();
+    net_if6_t *if6 = net_get_interface6();
+    if (!if6) {
+        net_lock_release();
+        return 0u;
+    }
+    net_if6_t tmp = *if6;
+    net_lock_release();
+    memcpy(out, &tmp, sizeof(tmp));
+    return 1u;
+}
+
+static uint32_t kmd_sys_net_set_ip6(uint32_t num, uint32_t argc, uint32_t *argv) {
+    (void)num;
+    if (argc < 4u || !argv) return (uint32_t)-22;
+    ip6_addr_t gip, gw, dns;
+    ip6_set_any(&gip);
+    ip6_set_any(&gw);
+    ip6_set_any(&dns);
+    if (argv[0]) {
+        if (!ipo_syscall_user_buf_ok((const void *)(uintptr_t)argv[0], sizeof(ip6_addr_t))) return (uint32_t)-14;
+        memcpy(&gip, (const void *)(uintptr_t)argv[0], sizeof(ip6_addr_t));
+    }
+    if (argv[2]) {
+        if (!ipo_syscall_user_buf_ok((const void *)(uintptr_t)argv[2], sizeof(ip6_addr_t))) return (uint32_t)-14;
+        memcpy(&gw, (const void *)(uintptr_t)argv[2], sizeof(ip6_addr_t));
+    }
+    if (argv[3]) {
+        if (!ipo_syscall_user_buf_ok((const void *)(uintptr_t)argv[3], sizeof(ip6_addr_t))) return (uint32_t)-14;
+        memcpy(&dns, (const void *)(uintptr_t)argv[3], sizeof(ip6_addr_t));
+    }
+    net_lock_acquire();
+    net_set_ip6(&gip, (uint8_t)argv[1], &gw, &dns);
+    net_lock_release();
+    return 0u;
+}
+
+static uint32_t kmd_sys_net_icmp6_ping(uint32_t num, uint32_t argc, uint32_t *argv) {
+    (void)num;
+    if (argc < 4u || !argv || !argv[0]) return (uint32_t)-22;
+    if (!ipo_syscall_user_buf_ok((const void *)(uintptr_t)argv[0], sizeof(ip6_addr_t))) return (uint32_t)-14;
+    ip6_addr_t dst;
+    memcpy(&dst, (const void *)(uintptr_t)argv[0], sizeof(dst));
+    uint16_t id = (uint16_t)argv[1];
+    uint16_t seq = (uint16_t)argv[2];
+    uint32_t timeout_ms = argv[3];
+
+    static const char payload[] = "ASHEN-ICMP6";
+    net_lock_acquire();
+    int rc = icmpv6_send_echo(&dst, id, seq, payload, (uint16_t)(sizeof(payload) - 1u));
+    if (rc < 0) {
+        net_lock_release();
+        return (uint32_t)-101;
+    }
+    icmp6_echo_reply_t rep;
+    bool ok = icmpv6_poll_reply(id, seq, &rep, timeout_ms);
+    net_lock_release();
+    return ok ? 1u : 0u;
+}
+
 static void register_net_syscalls(void) {
     ipo_register_syscall(IPO_SYSCALL_NET_DNS_RESOLVE, kmd_sys_net_dns_resolve);
     ipo_register_syscall(IPO_SYSCALL_NET_ICMP_SEND, kmd_sys_net_icmp_send);
@@ -268,6 +526,19 @@ static void register_net_syscalls(void) {
     ipo_register_syscall(IPO_SYSCALL_NET_GET_INTERFACE, kmd_sys_net_get_interface);
     ipo_register_syscall(IPO_SYSCALL_NET_INIT, kmd_sys_net_init);
     ipo_register_syscall(IPO_SYSCALL_NET_SET_IP, kmd_sys_net_set_ip);
+
+    ipo_register_syscall(IPO_SYSCALL_NET_SENDTO, kmd_sys_net_sendto);
+    ipo_register_syscall(IPO_SYSCALL_NET_RECVFROM, kmd_sys_net_recvfrom);
+    ipo_register_syscall(IPO_SYSCALL_NET_SETSOCKOPT, kmd_sys_net_setsockopt);
+    ipo_register_syscall(IPO_SYSCALL_NET_GETSOCKOPT, kmd_sys_net_getsockopt);
+    ipo_register_syscall(IPO_SYSCALL_NET_GETSOCKNAME, kmd_sys_net_getname);
+    ipo_register_syscall(IPO_SYSCALL_NET_GETPEERNAME, kmd_sys_net_getname);
+    ipo_register_syscall(IPO_SYSCALL_NET_SHUTDOWN, kmd_sys_net_shutdown);
+    ipo_register_syscall(IPO_SYSCALL_NET_POLL_FD, kmd_sys_net_poll_fd);
+    ipo_register_syscall(IPO_SYSCALL_NET_FCNTL, kmd_sys_net_fcntl);
+    ipo_register_syscall(IPO_SYSCALL_NET_GET_IF6, kmd_sys_net_get_if6);
+    ipo_register_syscall(IPO_SYSCALL_NET_SET_IP6, kmd_sys_net_set_ip6);
+    ipo_register_syscall(IPO_SYSCALL_NET_ICMP6_PING, kmd_sys_net_icmp6_ping);
 }
 
 static void unregister_net_syscalls(void) {
@@ -287,6 +558,19 @@ static void unregister_net_syscalls(void) {
     ipo_unregister_syscall(IPO_SYSCALL_NET_GET_INTERFACE);
     ipo_unregister_syscall(IPO_SYSCALL_NET_INIT);
     ipo_unregister_syscall(IPO_SYSCALL_NET_SET_IP);
+
+    ipo_unregister_syscall(IPO_SYSCALL_NET_SENDTO);
+    ipo_unregister_syscall(IPO_SYSCALL_NET_RECVFROM);
+    ipo_unregister_syscall(IPO_SYSCALL_NET_SETSOCKOPT);
+    ipo_unregister_syscall(IPO_SYSCALL_NET_GETSOCKOPT);
+    ipo_unregister_syscall(IPO_SYSCALL_NET_GETSOCKNAME);
+    ipo_unregister_syscall(IPO_SYSCALL_NET_GETPEERNAME);
+    ipo_unregister_syscall(IPO_SYSCALL_NET_SHUTDOWN);
+    ipo_unregister_syscall(IPO_SYSCALL_NET_POLL_FD);
+    ipo_unregister_syscall(IPO_SYSCALL_NET_FCNTL);
+    ipo_unregister_syscall(IPO_SYSCALL_NET_GET_IF6);
+    ipo_unregister_syscall(IPO_SYSCALL_NET_SET_IP6);
+    ipo_unregister_syscall(IPO_SYSCALL_NET_ICMP6_PING);
 }
 
 /* ============================================================================
@@ -342,19 +626,51 @@ static int rtl_ext_invoke(uint32_t op, uintptr_t a0, uintptr_t a1,
     int rc = -1;
     net_lock_acquire();
     switch (op) {
-        case 0u: /* Query link status */
+        case 0u:
             rc = rtl8139_is_link_up() ? 1 : 0;
             break;
-        case 1u: { /* Query IPv4 address */
+        case 1u: {
             net_if_t *nif = net_get_interface();
             rc = nif ? (int)nif->ip : 0;
             break;
         }
-        case 2u: /* Send raw Ethernet frame */
+        case 2u:
             rc = rtl8139_send_packet((const void *)a0, (uint16_t)a1);
             break;
-        case 3u: /* Set IPv4 config */
+        case 3u:
             net_set_ip((ip4_addr_t)a0, (ip4_addr_t)a1, (ip4_addr_t)a2, (ip4_addr_t)a3);
+            rc = 0;
+            break;
+        case 4u:
+            net_poll();
+            rc = 0;
+            break;
+        default:
+            rc = -1;
+            break;
+    }
+    net_lock_release();
+    return rc;
+}
+
+static int ipv6_ext_invoke(uint32_t op, uintptr_t a0, uintptr_t a1,
+                           uintptr_t a2, uintptr_t a3, void *priv) {
+    (void)a2; (void)a3; (void)priv;
+    int rc = -1;
+    net_lock_acquire();
+    net_if6_t *if6 = net_get_interface6();
+    switch (op) {
+        case 0u:
+            rc = (if6 && (if6->has_link_local || if6->has_global)) ? 1 : 0;
+            break;
+        case 1u:
+            if (if6 && a0 && a1 >= sizeof(net_if6_t)) {
+                memcpy((void *)a0, if6, sizeof(net_if6_t));
+                rc = 0;
+            }
+            break;
+        case 2u:
+            icmpv6_send_rs();
             rc = 0;
             break;
         default:
@@ -380,18 +696,51 @@ static int rtl8139_kmd_command(const char *cmd, int argc, char **argv) {
 
     if (argc >= 2 && (strcmp(argv[1], "-h") == 0 || strcmp(argv[1], "--help") == 0)) {
         printf("Usage: ifconfig [<ip> [netmask] [gateway] [dns]]\n");
+        printf("       ifconfig inet6 <addr>[/<prefix>] [gateway]\n");
         return 0;
     }
 
     net_lock_acquire();
     net_if_t *netif = net_get_interface();
+    net_if6_t *if6 = net_get_interface6();
     if (!netif) {
         net_lock_release();
         printf("ifconfig: no network interface available\n");
         return 0;
     }
 
-    if (argc >= 2) {
+    if (argc >= 3 && strcmp(argv[1], "inet6") == 0) {
+        char addr_buf[64];
+        strncpy(addr_buf, argv[2], sizeof(addr_buf) - 1u);
+        addr_buf[sizeof(addr_buf) - 1u] = '\0';
+        uint8_t plen = 64u;
+        char *slash = strchr(addr_buf, '/');
+        if (slash) {
+            *slash = '\0';
+            int pv = 0;
+            const char *sp = slash + 1;
+            while (*sp >= '0' && *sp <= '9') {
+                pv = pv * 10 + (*sp - '0');
+                sp++;
+            }
+            if (pv > 0 && pv <= 128) plen = (uint8_t)pv;
+        }
+        ip6_addr_t gip, gw, dns;
+        ip6_set_any(&gw);
+        ip6_set_any(&dns);
+        if (!str_to_ip6(addr_buf, &gip)) {
+            net_lock_release();
+            printf("ifconfig: invalid IPv6 address '%s'\n", argv[2]);
+            return 0;
+        }
+        if (argc >= 4 && !str_to_ip6(argv[3], &gw)) {
+            net_lock_release();
+            printf("ifconfig: invalid IPv6 gateway '%s'\n", argv[3]);
+            return 0;
+        }
+        net_set_ip6(&gip, plen, &gw, &dns);
+        printf("[ifconfig] IPv6 address updated.\n");
+    } else if (argc >= 2) {
         ip4_addr_t new_ip = 0;
         ip4_addr_t new_mask = netif->netmask;
         ip4_addr_t new_gw = netif->gateway;
@@ -434,6 +783,14 @@ static int rtl8139_kmd_command(const char *cmd, int argc, char **argv) {
     char *mac_str  = mac_format_dyn(&netif->mac);
     bool link_up   = netif->link_up;
     const char *drv_name = nic_get_driver_name();
+
+    char ll6_str[48] = {0};
+    char g6_str[48] = {0};
+    bool has_ll6 = (if6 && if6->has_link_local);
+    bool has_g6  = (if6 && if6->has_global);
+    uint8_t plen6 = if6 ? if6->prefix_len : 64u;
+    if (has_ll6) ip6_to_str(&if6->link_local, ll6_str, sizeof(ll6_str));
+    if (has_g6)  ip6_to_str(&if6->global_ip, g6_str, sizeof(g6_str));
     net_lock_release();
 
     ipo_chan_info_t cinfo;
@@ -441,14 +798,18 @@ static int rtl8139_kmd_command(const char *cmd, int argc, char **argv) {
     bool has_chan = (g_rtl8139_chan_id != 0u && ipo_chan_get_info(g_rtl8139_chan_id, &cinfo) == 0);
     uint32_t mtu = (has_chan && cinfo.mtu > 0u) ? cinfo.mtu : 1500u;
 
-    printf("eth0: flags=%s  mtu %u  (%s / rtl8139.kmd)\n",
-           link_up ? "UP,RUNNING" : "DOWN", mtu, drv_name);
+    printf("%s: flags=%s  mtu %u  (%s / rtl8139.kmd)\n",
+           link_up ? "eth0" : "lo0",
+           link_up ? "UP,RUNNING" : "LOOPBACK", mtu, drv_name);
     printf("        inet %s  netmask %s\n",
            ip_str ? ip_str : "0.0.0.0",
            mask_str ? mask_str : "0.0.0.0");
     printf("        gateway %s  dns %s\n",
            gw_str ? gw_str : "0.0.0.0",
            dns_str ? dns_str : "0.0.0.0");
+    printf("        inet6 ::1/128 (loopback)\n");
+    if (has_ll6) printf("        inet6 %s/64 (link)\n", ll6_str);
+    if (has_g6)  printf("        inet6 %s/%u (global)\n", g6_str, (unsigned int)plen6);
     printf("        ether %s\n", mac_str ? mac_str : "00:00:00:00:00:00");
     if (has_chan) {
         printf("        RX packets %u  bytes %u  drops %u\n",
@@ -510,56 +871,60 @@ int kmd_main_init(void) {
         return -1;
     }
 
-    if (!rtl8139_is_present()) {
-        net_shutdown();
-        printf("[rtl8139.kmd] Error: No supported NIC hardware (RTL8139/E1000/VirtIO-Net) present or failed initialization\n");
-        return -2;
+    if (rtl8139_is_present()) {
+        ipo_chan_desc_t cdesc;
+        memset(&cdesc, 0, sizeof(cdesc));
+        cdesc.name = "eth0";
+        cdesc.mtu  = 1500u;
+        size_t mac_len = 0u;
+        const uint8_t *mac = rtl8139_get_mac(&mac_len);
+        if (mac && mac_len > 0u) {
+            cdesc.hw_addr     = mac;
+            cdesc.hw_addr_len = (uint32_t)mac_len;
+        }
+        cdesc.transmit     = rtl_chan_tx;
+        cdesc.poll_rx      = rtl_chan_rx;
+        cdesc.peek_rx_size = rtl_chan_peek;
+        cdesc.is_link_up   = rtl_chan_link_up;
+        g_rtl8139_chan_id  = ipo_chan_register(&cdesc, 0u);
     }
 
-    /* Register universal raw-frame channel eth0 */
-    ipo_chan_desc_t cdesc;
-    memset(&cdesc, 0, sizeof(cdesc));
-    cdesc.name = "eth0";
-    cdesc.mtu  = 1500u;
-    size_t mac_len = 0u;
-    const uint8_t *mac = rtl8139_get_mac(&mac_len);
-    if (mac && mac_len > 0u) {
-        cdesc.hw_addr     = mac;
-        cdesc.hw_addr_len = (uint32_t)mac_len;
-    }
-    cdesc.transmit     = rtl_chan_tx;
-    cdesc.poll_rx      = rtl_chan_rx;
-    cdesc.peek_rx_size = rtl_chan_peek;
-    cdesc.is_link_up   = rtl_chan_link_up;
-    g_rtl8139_chan_id  = ipo_chan_register(&cdesc, 0u);
-
-    /* Register modular network stack service in Universal Extension Registry */
     ipo_ext_desc_t edesc;
     memset(&edesc, 0, sizeof(edesc));
     edesc.name        = "net.ipv4_stack";
     edesc.category    = "network";
-    edesc.description = "IPO_OS_Software Modular Ethernet/ARP/IPv4/ICMP/UDP/TCP/DNS/DHCP Stack";
-    edesc.flags  = IPO_EXT_FLAG_KERNEL | IPO_EXT_FLAG_ACTIVE | IPO_EXT_FLAG_UPDATABLE;
-    edesc.invoke = rtl_ext_invoke;
-    s_rtl8139_ext_id = ipo_ext_register(&edesc, 0u);
+    edesc.description = "IPO_OS_Software Dual-Stack Ethernet/ARP/IPv4/ICMP/UDP/TCP/DNS/DHCP Stack";
+    edesc.flags       = IPO_EXT_FLAG_KERNEL | IPO_EXT_FLAG_ACTIVE | IPO_EXT_FLAG_UPDATABLE;
+    edesc.invoke      = rtl_ext_invoke;
+    s_rtl8139_ext_id  = ipo_ext_register(&edesc, 0u);
 
-    /* Register dynamic network syscalls (0x1090..0x109F) */
+    ipo_ext_desc_t e6desc;
+    memset(&e6desc, 0, sizeof(e6desc));
+    e6desc.name        = "net.ipv6_stack";
+    e6desc.category    = "network";
+    e6desc.description = "IPO_OS_Software IPv6 / ICMPv6 / NDP / SLAAC / UDPv6 / TCPv6 Extension";
+    e6desc.flags       = IPO_EXT_FLAG_KERNEL | IPO_EXT_FLAG_ACTIVE | IPO_EXT_FLAG_UPDATABLE;
+    e6desc.invoke      = ipv6_ext_invoke;
+    s_ipv6_ext_id      = ipo_ext_register(&e6desc, 0u);
+
     register_net_syscalls();
 
-    /* Register driver descriptor (continuous polling tick + dynamic ifconfig hook) */
     memset(&s_rtl8139_drv, 0, sizeof(s_rtl8139_drv));
     s_rtl8139_drv.name        = "rtl8139";
-    s_rtl8139_drv.description = "Multi-NIC PCI Driver (RTL8139/E1000/VirtIO-Net) + Modular Network Stack (eth0)";
+    s_rtl8139_drv.description = "Multi-NIC PCI Driver (RTL8139/E1000/VirtIO-Net) + Dual-Stack IPv4/IPv6/UDP/TCP";
     s_rtl8139_drv.flags       = DRIVER_FLAG_KERNEL | DRIVER_FLAG_ACTIVE | DRIVER_FLAG_CONTINUOUS_TICK;
     s_rtl8139_drv.on_tick     = rtl8139_kmd_tick;
     s_rtl8139_drv.on_command  = rtl8139_kmd_command;
     driver_register(&s_rtl8139_drv);
 
-    update_pci_network_device_binding(true);
-    async_start_task("rtl8139_poll", 10u, rtl8139_kmd_tick);
+    if (rtl8139_is_present()) {
+        update_pci_network_device_binding(true);
+    }
+    async_start_task("rtl8139_poll", 2u, rtl8139_kmd_tick);
 
-    printf("[rtl8139.kmd] Network driver (%s) and modular stack registered (chan_id=%u, ext_id=%u)\n",
-           nic_get_driver_name(), g_rtl8139_chan_id, s_rtl8139_ext_id);
+    printf("[rtl8139.kmd] Dual-stack network driver (%s) registered (chan_id=%u, ext4=%u, ext6=%u)\n",
+           rtl8139_is_present() ? nic_get_driver_name() : "loopback",
+           g_rtl8139_chan_id, s_rtl8139_ext_id, s_ipv6_ext_id);
     return 0;
 }
 
@@ -567,6 +932,10 @@ int kmd_main_cleanup(void) {
     async_stop_task("rtl8139_poll");
     unregister_net_syscalls();
 
+    if (s_ipv6_ext_id != 0u) {
+        ipo_ext_unregister(s_ipv6_ext_id, 0u);
+        s_ipv6_ext_id = 0u;
+    }
     if (s_rtl8139_ext_id != 0u) {
         ipo_ext_unregister(s_rtl8139_ext_id, 0u);
         s_rtl8139_ext_id = 0u;
@@ -580,6 +949,6 @@ int kmd_main_cleanup(void) {
     driver_unregister_force("rtl8139");
     net_shutdown();
 
-    printf("[rtl8139.kmd] Unloaded network driver & stack; eth0 disabled and resources released.\n");
+    printf("[rtl8139.kmd] Unloaded dual-stack network driver & stack.\n");
     return 0;
 }

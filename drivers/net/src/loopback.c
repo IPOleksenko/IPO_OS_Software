@@ -1,6 +1,7 @@
 #include <net/loopback.h>
 #include <net/net_state.h>
 #include <net/ipv4.h>
+#include <net/ipv6.h>
 #include <driver/net/rtl8139.h>
 #include <memory/kmalloc.h>
 #include <string.h>
@@ -98,7 +99,12 @@ void loopback_poll(void) {
         ctx->loop_head_idx = (ctx->loop_head_idx + 1) % ctx->loopback_queue_capacity;
 
         if (len > 0 && pkt) {
-            ip4_receive(pkt, len);
+            uint8_t ver = (pkt[0] >> 4) & 0x0Fu;
+            if (ver == 6u) {
+                ip6_receive(pkt, len);
+            } else {
+                ip4_receive(pkt, len);
+            }
         }
         if (pkt) {
             kfree(pkt);

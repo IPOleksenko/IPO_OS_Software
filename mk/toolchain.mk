@@ -98,7 +98,7 @@ $(TOOLCHAIN_DIR)/lua/luac.elf: $(TOOLCHAIN_DIR)/lua/lua.elf
 # ------------------------------------------------------------------------------
 $(TOOLCHAIN_DIR)/nasm.elf: $(USER_LIBC_A) $(USER_LIBM_A) $(LIBGCC_A) $(USER_CRT0) $(USER_CRTI) $(USER_CRTN) $(LIB_DIR)/linker.ld
 	@mkdir -p $(TOOLCHAIN_DIR)
-	@mkdir -p $(APPS_DIR)/nasm/doc && touch $(APPS_DIR)/nasm/doc/Makefile.in
+	@mkdir -p $(APPS_DIR)/nasm/doc && [ -f $(APPS_DIR)/nasm/doc/Makefile.in ] || touch $(APPS_DIR)/nasm/doc/Makefile.in
 	$(MAKE) -C $(APPS_DIR)/nasm asm/nasm.o libnasm.a
 	cd $(APPS_DIR)/nasm && $(LD) -m elf_i386 -q --allow-multiple-definition -T $(LIB_DIR)/linker.ld $(USER_CRT0) $(USER_CRTI) asm/nasm.o libnasm.a $(USER_LIBC_A) $(USER_LIBM_A) $(LIBGCC_A) $(USER_CRTN) -o $(TOOLCHAIN_DIR)/nasm.elf
 

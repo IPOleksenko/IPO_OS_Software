@@ -1,5 +1,6 @@
 #include <net/tcp.h>
 #include <net/ipv4.h>
+#include <net/ipv6.h>
 #include <net/net.h>
 #include <driver/net/rtl8139.h>
 #include <system/timer.h>
@@ -114,6 +115,14 @@ uint16_t tcp_checksum(ip4_addr_t src_ip, ip4_addr_t dst_ip, const void *tcp_seg,
     return (uint16_t)(~sum);
 }
 
+uint16_t tcp_checksum6(const uint8_t src_ip[16], const uint8_t dst_ip[16],
+                       const void *tcp_seg, uint16_t seg_len) {
+    ip6_addr_t s, d;
+    memcpy(s.addr, src_ip, 16u);
+    memcpy(d.addr, dst_ip, 16u);
+    return ip6_pseudo_checksum(&s, &d, IPPROTO_TCP, tcp_seg, seg_len);
+}
+
 tcp_tcb_t *tcp_alloc_tcb(uint16_t mss, uint32_t default_rto_ms, uint32_t max_rto_ms,
                          uint8_t max_retries, uint32_t time_wait_ms) {
     tcp_tcb_t *tcb = (tcp_tcb_t *)kmalloc(sizeof(tcp_tcb_t));
@@ -207,7 +216,7 @@ void tcp_free_tcb(tcp_tcb_t *tcb) {
 tcp_tcb_t *tcp_find_tcb(ip4_addr_t local_ip, uint16_t local_port,
                         ip4_addr_t remote_ip, uint16_t remote_port) {
     for (tcp_tcb_t *c = tcb_head; c; c = c->next) {
-        if (c->state == TCP_STATE_LISTEN || c->state == TCP_STATE_CLOSED) continue;
+        if (c->is_ipv6 || c->state == TCP_STATE_LISTEN || c->state == TCP_STATE_CLOSED) continue;
 
         if (c->local_port == local_port && c->remote_port == remote_port &&
             c->remote_ip == remote_ip &&
@@ -220,8 +229,40 @@ tcp_tcb_t *tcp_find_tcb(ip4_addr_t local_ip, uint16_t local_port,
 
 tcp_tcb_t *tcp_find_listener(ip4_addr_t local_ip, uint16_t local_port) {
     for (tcp_tcb_t *c = tcb_head; c; c = c->next) {
-        if (c->state == TCP_STATE_LISTEN && c->local_port == local_port) {
+        if (!c->is_ipv6 && c->state == TCP_STATE_LISTEN && c->local_port == local_port) {
             if (c->local_ip == IP4_ADDR_ANY || local_ip == IP4_ADDR_ANY || c->local_ip == local_ip) {
+                return c;
+            }
+        }
+    }
+    return NULL;
+}
+
+static bool ip6_bytes_zero(const uint8_t a[16]) {
+    for (int i = 0; i < 16; i++) {
+        if (a[i] != 0u) return false;
+    }
+    return true;
+}
+
+tcp_tcb_t *tcp_find_tcb6(const uint8_t local_ip[16], uint16_t local_port,
+                         const uint8_t remote_ip[16], uint16_t remote_port) {
+    for (tcp_tcb_t *c = tcb_head; c; c = c->next) {
+        if (!c->is_ipv6 || c->state == TCP_STATE_LISTEN || c->state == TCP_STATE_CLOSED) continue;
+        if (c->local_port == local_port && c->remote_port == remote_port &&
+            memcmp(c->remote_ip6, remote_ip, 16u) == 0 &&
+            (memcmp(c->local_ip6, local_ip, 16u) == 0 || ip6_bytes_zero(c->local_ip6) || ip6_bytes_zero(local_ip))) {
+            return c;
+        }
+    }
+    return NULL;
+}
+
+tcp_tcb_t *tcp_find_listener6(const uint8_t local_ip[16], uint16_t local_port) {
+    for (tcp_tcb_t *c = tcb_head; c; c = c->next) {
+        if (c->is_ipv6 && c->state == TCP_STATE_LISTEN && c->local_port == local_port) {
+            if (ip6_bytes_zero(c->local_ip6) || ip6_bytes_zero(local_ip) ||
+                memcmp(c->local_ip6, local_ip, 16u) == 0) {
                 return c;
             }
         }
@@ -234,20 +275,13 @@ static int tcp_send_segment_seq(tcp_tcb_t *tcb, uint8_t flags, const void *data,
                                 uint16_t mss, uint32_t default_rto_ms, uint32_t max_rto_ms,
                                 uint8_t max_retries, uint32_t time_wait_ms) {
     if (!tcb || (!data && len > 0)) return -1;
-    if ((size_t)len > 65535u - sizeof(tcp_header_t) - 20u) return -1;
+    if ((size_t)len > 65535u - sizeof(tcp_header_t) - 40u) return -1;
 
     if (mss) tcb->mss = mss;
     if (default_rto_ms) tcb->default_rto_ms = default_rto_ms;
     if (max_rto_ms) tcb->max_rto_ms = max_rto_ms;
     if (max_retries) tcb->max_retries = max_retries;
     if (time_wait_ms) tcb->time_wait_duration_ms = time_wait_ms;
-
-    net_if_t *netif = net_get_interface();
-    if (!netif) return -1;
-
-    ip4_addr_t dst_ip = tcb->remote_ip;
-    ip4_addr_t src_ip = ((dst_ip >> 24) == 127) ? IP4_ADDR_LOOPBACK
-                      : (tcb->local_ip != IP4_ADDR_ANY ? tcb->local_ip : netif->ip);
 
     uint16_t seg_len = (uint16_t)(sizeof(tcp_header_t) + len);
     uint8_t *packet = (uint8_t *)kmalloc(seg_len);
@@ -269,9 +303,30 @@ static int tcp_send_segment_seq(tcp_tcb_t *tcb, uint8_t flags, const void *data,
         memcpy(packet + sizeof(tcp_header_t), data, len);
     }
 
-    hdr->checksum = tcp_checksum(src_ip, dst_ip, packet, seg_len);
-
-    int res = ip4_send(dst_ip, IPPROTO_TCP, 64, packet, seg_len);
+    int res = -1;
+    if (tcb->is_ipv6) {
+        ip6_addr_t src6, dst6;
+        memcpy(dst6.addr, tcb->remote_ip6, 16u);
+        if (ip6_bytes_zero(tcb->local_ip6)) {
+            const ip6_addr_t *sel = ip6_select_src(&dst6);
+            ip6_copy(&src6, sel);
+        } else {
+            memcpy(src6.addr, tcb->local_ip6, 16u);
+        }
+        hdr->checksum = tcp_checksum6(src6.addr, dst6.addr, packet, seg_len);
+        res = ip6_send(&src6, &dst6, IPPROTO_TCP, 64u, packet, seg_len);
+    } else {
+        net_if_t *netif = net_get_interface();
+        if (!netif) {
+            kfree(packet);
+            return -1;
+        }
+        ip4_addr_t dst_ip = tcb->remote_ip;
+        ip4_addr_t src_ip = ((dst_ip >> 24) == 127) ? IP4_ADDR_LOOPBACK
+                          : (tcb->local_ip != IP4_ADDR_ANY ? tcb->local_ip : netif->ip);
+        hdr->checksum = tcp_checksum(src_ip, dst_ip, packet, seg_len);
+        res = ip4_send(dst_ip, IPPROTO_TCP, 64, packet, seg_len);
+    }
     kfree(packet);
 
     if (advance_snd_nxt) {
@@ -321,6 +376,32 @@ int tcp_send_rst(ip4_addr_t src_ip, uint16_t src_port,
     return ip4_send(dst_ip, IPPROTO_TCP, 64, &hdr, seg_len);
 }
 
+int tcp_send_rst6(const uint8_t src_ip[16], uint16_t src_port,
+                  const uint8_t dst_ip[16], uint16_t dst_port,
+                  uint32_t seq, uint32_t ack) {
+    uint16_t seg_len = sizeof(tcp_header_t);
+    tcp_header_t hdr;
+    hdr.src_port = htons(src_port);
+    hdr.dst_port = htons(dst_port);
+    hdr.seq_num = htonl(seq);
+    hdr.ack_num = htonl(ack);
+    hdr.data_offset = (sizeof(tcp_header_t) / 4) << 4;
+    hdr.flags = TCP_FLAG_RST | (ack ? TCP_FLAG_ACK : 0);
+    hdr.window_size = 0;
+    hdr.checksum = 0;
+    hdr.urgent_ptr = 0;
+
+    ip6_addr_t s, d;
+    memcpy(d.addr, dst_ip, 16u);
+    if (ip6_bytes_zero(src_ip)) {
+        ip6_copy(&s, ip6_select_src(&d));
+    } else {
+        memcpy(s.addr, src_ip, 16u);
+    }
+    hdr.checksum = tcp_checksum6(s.addr, d.addr, &hdr, seg_len);
+    return ip6_send(&s, &d, IPPROTO_TCP, 64u, &hdr, seg_len);
+}
+
 int tcp_active_open(tcp_tcb_t *tcb, ip4_addr_t remote_ip, uint16_t remote_port,
                     uint16_t mss, uint32_t default_rto_ms, uint32_t max_rto_ms,
                     uint8_t max_retries, uint32_t time_wait_ms) {
@@ -332,6 +413,7 @@ int tcp_active_open(tcp_tcb_t *tcb, ip4_addr_t remote_ip, uint16_t remote_port,
     dyn_buf_reset(&tcb->rx_buf);
     dyn_buf_reset(&tcb->tx_buf);
 
+    tcb->is_ipv6 = false;
     if (tcb->local_ip == IP4_ADDR_ANY) {
         tcb->local_ip = ((remote_ip >> 24) == 127) ? IP4_ADDR_LOOPBACK : netif->ip;
     }
@@ -355,6 +437,50 @@ int tcp_active_open(tcp_tcb_t *tcb, ip4_addr_t remote_ip, uint16_t remote_port,
 
     serial_printf("[tcp] Connecting to %x:%u from port %u, state SYN_SENT\n",
                   (unsigned int)remote_ip, remote_port, tcb->local_port);
+
+    int res = tcp_send_segment(tcb, TCP_FLAG_SYN, NULL, 0,
+                               tcb->mss, default_rto_ms, max_rto_ms, max_retries, time_wait_ms);
+    if (res < 0) {
+        tcb->state = TCP_STATE_CLOSED;
+        return -1;
+    }
+    return res;
+}
+
+int tcp_active_open6(tcp_tcb_t *tcb, const uint8_t remote_ip[16], uint16_t remote_port,
+                     uint16_t mss, uint32_t default_rto_ms, uint32_t max_rto_ms,
+                     uint8_t max_retries, uint32_t time_wait_ms) {
+    if (!tcb || !remote_ip) return -1;
+
+    dyn_buf_reset(&tcb->rx_buf);
+    dyn_buf_reset(&tcb->tx_buf);
+
+    tcb->is_ipv6 = true;
+    ip6_addr_t dst6;
+    memcpy(dst6.addr, remote_ip, 16u);
+    if (ip6_bytes_zero(tcb->local_ip6)) {
+        const ip6_addr_t *sel = ip6_select_src(&dst6);
+        memcpy(tcb->local_ip6, sel->addr, 16u);
+    }
+    if (tcb->local_port == 0) {
+        tcb->local_port = tcp_alloc_ephemeral_port();
+    }
+
+    memcpy(tcb->remote_ip6, remote_ip, 16u);
+    tcb->remote_port = remote_port;
+    tcb->iss = (timer_millis() * 1103515245u + 12345u) & 0x7FFFFFFFu;
+    tcb->snd_una = tcb->iss;
+    tcb->snd_nxt = tcb->iss;
+    tcb->state = TCP_STATE_SYN_SENT;
+    tcb->retrans_count = 0;
+    uint16_t mss6 = (mss ? mss : rtl8139_get_hw_mss());
+    if (mss6 > 1440u) mss6 = 1440u;
+    tcb->mss = mss6;
+    tcb->default_rto_ms = default_rto_ms;
+    tcb->max_rto_ms = max_rto_ms;
+    tcb->max_retries = max_retries;
+    tcb->time_wait_duration_ms = time_wait_ms;
+    tcb->rto_ms = default_rto_ms;
 
     int res = tcp_send_segment(tcb, TCP_FLAG_SYN, NULL, 0,
                                tcb->mss, default_rto_ms, max_rto_ms, max_retries, time_wait_ms);
@@ -401,14 +527,22 @@ void tcp_abort(tcp_tcb_t *tcb) {
     tcb->state = TCP_STATE_CLOSED;
     tcb->retrans_count = 0;
     if (prev != TCP_STATE_CLOSED && prev != TCP_STATE_LISTEN) {
-        tcp_send_rst(tcb->local_ip, tcb->local_port, tcb->remote_ip, tcb->remote_port,
-                     tcb->snd_nxt, tcb->rcv_nxt);
+        if (tcb->is_ipv6) {
+            tcp_send_rst6(tcb->local_ip6, tcb->local_port, tcb->remote_ip6, tcb->remote_port,
+                          tcb->snd_nxt, tcb->rcv_nxt);
+        } else {
+            tcp_send_rst(tcb->local_ip, tcb->local_port, tcb->remote_ip, tcb->remote_port,
+                         tcb->snd_nxt, tcb->rcv_nxt);
+        }
     }
 }
 
-void tcp_receive(ip4_addr_t src_ip, ip4_addr_t dst_ip, const void *payload, uint16_t len,
-                 uint16_t mss, uint32_t default_rto_ms, uint32_t max_rto_ms,
-                 uint8_t max_retries, uint32_t time_wait_ms) {
+static void tcp_receive_common(bool is_ipv6,
+                               ip4_addr_t src_ip4, ip4_addr_t dst_ip4,
+                               const uint8_t src_ip6[16], const uint8_t dst_ip6[16],
+                               const void *payload, uint16_t len,
+                               uint16_t mss, uint32_t default_rto_ms, uint32_t max_rto_ms,
+                               uint8_t max_retries, uint32_t time_wait_ms) {
     if (!payload || len < sizeof(tcp_header_t)) {
         return;
     }
@@ -419,9 +553,12 @@ void tcp_receive(ip4_addr_t src_ip, ip4_addr_t dst_ip, const void *payload, uint
         return;
     }
 
-    /* Verify TCP Checksum if calculated by peer */
-    if (hdr->checksum != 0) {
-        uint16_t csum = tcp_checksum(src_ip, dst_ip, payload, len);
+    if (is_ipv6) {
+        if (hdr->checksum == 0u || tcp_checksum6(src_ip6, dst_ip6, payload, len) != 0u) {
+            return;
+        }
+    } else if (hdr->checksum != 0) {
+        uint16_t csum = tcp_checksum(src_ip4, dst_ip4, payload, len);
         if (csum != 0) {
             serial_printf("[tcp] Checksum mismatch (0x%x)\n", (unsigned int)csum);
             return;
@@ -438,15 +575,18 @@ void tcp_receive(ip4_addr_t src_ip, ip4_addr_t dst_ip, const void *payload, uint
     const uint8_t *tcp_data = (const uint8_t *)payload + data_offset;
     uint16_t tcp_data_len = len - data_offset;
 
-    /* Lookup active connection */
-    tcp_tcb_t *tcb = tcp_find_tcb(dst_ip, dst_port, src_ip, src_port);
+    tcp_tcb_t *tcb = is_ipv6
+                   ? tcp_find_tcb6(dst_ip6, dst_port, src_ip6, src_port)
+                   : tcp_find_tcb(dst_ip4, dst_port, src_ip4, src_port);
 
-    /* Otherwise check listening socket */
     if (!tcb) {
-        tcp_tcb_t *listener = tcp_find_listener(dst_ip, dst_port);
+        tcp_tcb_t *listener = is_ipv6
+                            ? tcp_find_listener6(dst_ip6, dst_port)
+                            : tcp_find_listener(dst_ip4, dst_port);
         if (listener) {
             if ((flags & TCP_FLAG_SYN) && !(flags & (TCP_FLAG_RST | TCP_FLAG_ACK))) {
                 uint16_t c_mss = listener->mss ? listener->mss : mss;
+                if (is_ipv6 && c_mss > 1440u) c_mss = 1440u;
                 uint32_t c_rto = listener->default_rto_ms ? listener->default_rto_ms : default_rto_ms;
                 uint32_t c_max_rto = listener->max_rto_ms ? listener->max_rto_ms : max_rto_ms;
                 uint8_t  c_retries = listener->max_retries ? listener->max_retries : max_retries;
@@ -456,9 +596,15 @@ void tcp_receive(ip4_addr_t src_ip, ip4_addr_t dst_ip, const void *payload, uint
                 if (!child) return;
 
                 child->state = TCP_STATE_SYN_RECEIVED;
-                child->local_ip = dst_ip;
+                child->is_ipv6 = is_ipv6;
+                if (is_ipv6) {
+                    memcpy(child->local_ip6, dst_ip6, 16u);
+                    memcpy(child->remote_ip6, src_ip6, 16u);
+                } else {
+                    child->local_ip = dst_ip4;
+                    child->remote_ip = src_ip4;
+                }
                 child->local_port = dst_port;
-                child->remote_ip = src_ip;
                 child->remote_port = src_port;
                 child->irs = seq_num;
                 child->rcv_nxt = seq_num + 1;
@@ -469,9 +615,6 @@ void tcp_receive(ip4_addr_t src_ip, ip4_addr_t dst_ip, const void *payload, uint
                 child->parent_listener = listener;
                 child->is_passive = true;
 
-                serial_printf("[tcp] Listener port %u: SYN from %x:%u -> SYN_RECEIVED\n",
-                              dst_port, (unsigned int)src_ip, src_port);
-
                 tcp_send_segment(child, TCP_FLAG_SYN | TCP_FLAG_ACK, NULL, 0,
                                  c_mss, c_rto, c_max_rto, c_retries, c_tw);
                 return;
@@ -481,7 +624,11 @@ void tcp_receive(ip4_addr_t src_ip, ip4_addr_t dst_ip, const void *payload, uint
         if (!(flags & TCP_FLAG_RST)) {
             uint32_t rst_seq = (flags & TCP_FLAG_ACK) ? ack_num : 0;
             uint32_t rst_ack = seq_num + tcp_data_len + ((flags & (TCP_FLAG_SYN | TCP_FLAG_FIN)) ? 1 : 0);
-            tcp_send_rst(dst_ip, dst_port, src_ip, src_port, rst_seq, rst_ack);
+            if (is_ipv6) {
+                tcp_send_rst6(dst_ip6, dst_port, src_ip6, src_port, rst_seq, rst_ack);
+            } else {
+                tcp_send_rst(dst_ip4, dst_port, src_ip4, src_port, rst_seq, rst_ack);
+            }
         }
         return;
     }
@@ -739,6 +886,21 @@ void tcp_receive(ip4_addr_t src_ip, ip4_addr_t dst_ip, const void *payload, uint
         default:
             break;
     }
+}
+
+void tcp_receive(ip4_addr_t src_ip, ip4_addr_t dst_ip, const void *payload, uint16_t len,
+                 uint16_t mss, uint32_t default_rto_ms, uint32_t max_rto_ms,
+                 uint8_t max_retries, uint32_t time_wait_ms) {
+    tcp_receive_common(false, src_ip, dst_ip, NULL, NULL, payload, len,
+                       mss, default_rto_ms, max_rto_ms, max_retries, time_wait_ms);
+}
+
+void tcp_receive_v6(const uint8_t src_ip[16], const uint8_t dst_ip[16],
+                    const void *payload, uint16_t len,
+                    uint16_t mss, uint32_t default_rto_ms, uint32_t max_rto_ms,
+                    uint8_t max_retries, uint32_t time_wait_ms) {
+    tcp_receive_common(true, 0u, 0u, src_ip, dst_ip, payload, len,
+                       mss, default_rto_ms, max_rto_ms, max_retries, time_wait_ms);
 }
 
 void tcp_poll(uint16_t mss, uint32_t default_rto_ms, uint32_t max_rto_ms,

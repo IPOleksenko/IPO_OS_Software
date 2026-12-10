@@ -368,6 +368,22 @@
 #define IPO_SYSCALL_ELAPSED_NS            0x120Au
 #define IPO_SYSCALL_RTC_SET_CONFIG        0x120Bu
 
+/* Extended Dual-Stack Network & Ashen Realms System Syscalls (0x2200..0x221F) */
+#define IPO_SYSCALL_NET_SENDTO            0x2200u
+#define IPO_SYSCALL_NET_RECVFROM          0x2201u
+#define IPO_SYSCALL_NET_SETSOCKOPT        0x2202u
+#define IPO_SYSCALL_NET_GETSOCKOPT        0x2203u
+#define IPO_SYSCALL_NET_GETSOCKNAME       0x2204u
+#define IPO_SYSCALL_NET_GETPEERNAME       0x2205u
+#define IPO_SYSCALL_NET_SHUTDOWN          0x2206u
+#define IPO_SYSCALL_NET_POLL_FD           0x2207u
+#define IPO_SYSCALL_NET_FCNTL             0x2208u
+#define IPO_SYSCALL_NET_GET_IF6           0x2209u
+#define IPO_SYSCALL_NET_SET_IP6           0x220Au
+#define IPO_SYSCALL_NET_ICMP6_PING        0x220Bu
+#define IPO_SYSCALL_ASHEN_SYSINFO         0x2210u
+#define IPO_SYSCALL_ASHEN_NET_NUDGE       0x2211u
+
 #define IPO_RTC_SET_AUTO                  0u
 #define IPO_RTC_SET_MS                    1u
 #define IPO_RTC_SET_SEC                   2u

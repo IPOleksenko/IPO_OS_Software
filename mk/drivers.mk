@@ -27,11 +27,13 @@ DRIVERS_TARGETS := \
 	$(DRIVERS_BUILD_DIR)/gamepad \
 	$(DRIVERS_BUILD_DIR)/rtl8139 \
 	$(DRIVERS_BUILD_DIR)/custom_proto \
+	$(DRIVERS_BUILD_DIR)/ashen_sys \
 	$(DRIVERS_BUILD_DIR)/posix
 
 NET_DRV_SRCS := $(wildcard $(DRIVERS_DIR)/net/src/*.c)
 NET_DRV_OBJS := $(patsubst $(DRIVERS_DIR)/net/src/%.c,$(DRIVERS_BUILD_DIR)/net/%.o,$(NET_DRV_SRCS))
-NET_KMD_CFLAGS := $(KMD_CFLAGS) -I$(DRIVERS_DIR)/net/include -I$(PROJECT_ROOT)/include
+NET_KMD_CFLAGS := $(KMD_CFLAGS) -MMD -MP -I$(DRIVERS_DIR)/net/include -I$(PROJECT_ROOT)/include
+-include $(NET_DRV_OBJS:.o=.d)
 
 .PHONY: drivers clean-drivers
 
@@ -95,6 +97,7 @@ endef
 $(eval $(call KMD_RULE,touchpad,"IPO_OS Multi-Touch Touchpad Driver"))
 $(eval $(call KMD_RULE,gamepad,"IPO_OS Gamepad Controller Driver"))
 $(eval $(call KMD_RULE,custom_proto,"IPO-XMesh Custom Experimental Protocol Extension"))
+$(eval $(call KMD_RULE,ashen_sys,"Ashen Realms High-Res Timer and Telemetry Extension"))
 
 $(DRIVERS_BUILD_DIR)/net/%.o: $(DRIVERS_DIR)/net/src/%.c
 	@mkdir -p $(dir $@)

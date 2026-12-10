@@ -65,9 +65,13 @@ typedef struct tcp_tcb {
     uint32_t       id;
     tcp_state_t    state;
 
+    bool           is_ipv6;
+    bool           nodelay;
     ip4_addr_t     local_ip;
+    uint8_t        local_ip6[16];
     uint16_t       local_port;
     ip4_addr_t     remote_ip;
+    uint8_t        remote_ip6[16];
     uint16_t       remote_port;
 
     /* Send Sequence Variables (RFC 793) */
@@ -124,6 +128,10 @@ void        tcp_poll(uint16_t mss, uint32_t default_rto_ms, uint32_t max_rto_ms,
 void        tcp_receive(ip4_addr_t src_ip, ip4_addr_t dst_ip, const void *payload, uint16_t len,
                         uint16_t mss, uint32_t default_rto_ms, uint32_t max_rto_ms,
                         uint8_t max_retries, uint32_t time_wait_ms);
+void        tcp_receive_v6(const uint8_t src_ip[16], const uint8_t dst_ip[16],
+                           const void *payload, uint16_t len,
+                           uint16_t mss, uint32_t default_rto_ms, uint32_t max_rto_ms,
+                           uint8_t max_retries, uint32_t time_wait_ms);
 
 tcp_tcb_t  *tcp_alloc_tcb(uint16_t mss, uint32_t default_rto_ms, uint32_t max_rto_ms,
                           uint8_t max_retries, uint32_t time_wait_ms);
@@ -131,6 +139,9 @@ void        tcp_free_tcb(tcp_tcb_t *tcb);
 tcp_tcb_t  *tcp_find_tcb(ip4_addr_t local_ip, uint16_t local_port,
                           ip4_addr_t remote_ip, uint16_t remote_port);
 tcp_tcb_t  *tcp_find_listener(ip4_addr_t local_ip, uint16_t local_port);
+tcp_tcb_t  *tcp_find_tcb6(const uint8_t local_ip[16], uint16_t local_port,
+                           const uint8_t remote_ip[16], uint16_t remote_port);
+tcp_tcb_t  *tcp_find_listener6(const uint8_t local_ip[16], uint16_t local_port);
 
 int         tcp_send_segment(tcp_tcb_t *tcb, uint8_t flags, const void *data, uint16_t len,
                              uint16_t mss, uint32_t default_rto_ms, uint32_t max_rto_ms,
@@ -139,14 +150,22 @@ int         tcp_send_ack(tcp_tcb_t *tcb);
 int         tcp_send_rst(ip4_addr_t src_ip, uint16_t src_port,
                          ip4_addr_t dst_ip, uint16_t dst_port,
                          uint32_t seq, uint32_t ack);
+int         tcp_send_rst6(const uint8_t src_ip[16], uint16_t src_port,
+                          const uint8_t dst_ip[16], uint16_t dst_port,
+                          uint32_t seq, uint32_t ack);
 
 int         tcp_active_open(tcp_tcb_t *tcb, ip4_addr_t remote_ip, uint16_t remote_port,
                             uint16_t mss, uint32_t default_rto_ms, uint32_t max_rto_ms,
                             uint8_t max_retries, uint32_t time_wait_ms);
+int         tcp_active_open6(tcp_tcb_t *tcb, const uint8_t remote_ip[16], uint16_t remote_port,
+                             uint16_t mss, uint32_t default_rto_ms, uint32_t max_rto_ms,
+                             uint8_t max_retries, uint32_t time_wait_ms);
 void        tcp_close(tcp_tcb_t *tcb);
 void        tcp_abort(tcp_tcb_t *tcb);
 
 uint16_t    tcp_checksum(ip4_addr_t src_ip, ip4_addr_t dst_ip, const void *tcp_seg, uint16_t seg_len);
+uint16_t    tcp_checksum6(const uint8_t src_ip[16], const uint8_t dst_ip[16],
+                          const void *tcp_seg, uint16_t seg_len);
 uint16_t    tcp_alloc_ephemeral_port(void);
 const char *tcp_state_to_str(tcp_state_t state);
 

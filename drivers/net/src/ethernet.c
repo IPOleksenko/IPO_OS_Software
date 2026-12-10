@@ -2,6 +2,7 @@
 #include <driver/net/rtl8139.h>
 #include <net/arp.h>
 #include <net/ipv4.h>
+#include <net/ipv6.h>
 #include <memory/kmalloc.h>
 #include <string.h>
 
@@ -99,12 +100,13 @@ void eth_receive(const void *frame, uint16_t len) {
     const uint8_t *my_mac = mac_get_bytes(&netif->mac);
     bool is_unicast = (my_mac && mac_get_len(&netif->mac) >= hw_len &&
                        memcmp(dest_bytes, my_mac, hw_len) == 0);
+    bool is_ipv6_mcast = (hw_len >= 6u && dest_bytes[0] == 0x33u && dest_bytes[1] == 0x33u);
 
     uint16_t wire_type;
     memcpy(&wire_type, wire + hw_len * 2, sizeof(uint16_t));
     uint16_t type = ntohs(wire_type);
 
-    if (!is_broadcast && !is_unicast) {
+    if (!is_broadcast && !is_unicast && !(is_ipv6_mcast && type == ETHERTYPE_IPV6)) {
         return;
     }
 
@@ -115,5 +117,7 @@ void eth_receive(const void *frame, uint16_t len) {
         arp_receive(payload, payload_len);
     } else if (type == ETHERTYPE_IPV4) {
         ip4_receive(payload, payload_len);
+    } else if (type == ETHERTYPE_IPV6) {
+        ip6_receive(payload, payload_len);
     }
 }

@@ -1,0 +1,6 @@
+name=Lua Compiler
+desc=Compile Lua scripts into bytecode
+exec=/applications/luac
+icon=/system/icons/luac.ico
+category=dev
+type=cli

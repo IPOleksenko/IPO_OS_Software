@@ -1,0 +1,7 @@
+name=Lua Interpreter
+desc=Fast embedded Lua scripting runtime
+exec=/applications/lua
+icon=/system/icons/lua.ico
+category=dev
+type=cli
+extensions=.lua

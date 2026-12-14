@@ -1,0 +1,6 @@
+name=Console Echo
+desc=Print formatted arguments to standard output
+exec=/applications/echo
+icon=/system/icons/echo.ico
+category=tools
+type=cli

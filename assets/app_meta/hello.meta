@@ -1,0 +1,6 @@
+name=Hello Sample
+desc=Minimal native executable example
+exec=/applications/hello
+icon=/system/icons/hello.ico
+category=tools
+type=cli

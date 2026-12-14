@@ -1,0 +1,6 @@
+name=Web Fetch Client
+desc=HTTP/TCP remote content fetcher utility
+exec=/applications/hosting_client
+icon=/system/icons/hosting_client.ico
+category=tools
+type=cli

@@ -25,10 +25,13 @@ DRV_APP_STUB_O  := $(DRIVERS_BUILD_DIR)/driver_app_stub.o
 DRIVERS_TARGETS := \
 	$(DRIVERS_BUILD_DIR)/touchpad \
 	$(DRIVERS_BUILD_DIR)/gamepad \
+	$(DRIVERS_BUILD_DIR)/microphone \
+	$(DRIVERS_BUILD_DIR)/midi \
 	$(DRIVERS_BUILD_DIR)/rtl8139 \
 	$(DRIVERS_BUILD_DIR)/custom_proto \
 	$(DRIVERS_BUILD_DIR)/ashen_sys \
-	$(DRIVERS_BUILD_DIR)/posix
+	$(DRIVERS_BUILD_DIR)/posix \
+	$(DRIVERS_BUILD_DIR)/slate
 
 NET_DRV_SRCS := $(wildcard $(DRIVERS_DIR)/net/src/*.c)
 NET_DRV_OBJS := $(patsubst $(DRIVERS_DIR)/net/src/%.c,$(DRIVERS_BUILD_DIR)/net/%.o,$(NET_DRV_SRCS))
@@ -96,6 +99,8 @@ endef
 
 $(eval $(call KMD_RULE,touchpad,"IPO_OS Multi-Touch Touchpad Driver"))
 $(eval $(call KMD_RULE,gamepad,"IPO_OS Gamepad Controller Driver"))
+$(eval $(call KMD_RULE,midi,"IPO_OS MIDI and Hardware Instrument Driver"))
+$(eval $(call KMD_RULE,microphone,"IPO_OS Hardware Microphone Driver"))
 $(eval $(call KMD_RULE,custom_proto,"IPO-XMesh Custom Experimental Protocol Extension"))
 $(eval $(call KMD_RULE,ashen_sys,"Ashen Realms High-Res Timer and Telemetry Extension"))
 
@@ -166,6 +171,42 @@ $(DRIVERS_BUILD_DIR)/posix.payload.o: $(DRIVERS_BUILD_DIR)/posix.payload.S $(DRI
 
 $(DRIVERS_BUILD_DIR)/posix: $(DRV_APP_ENTRY_O) $(DRV_APP_STUB_O) $(DRIVERS_BUILD_DIR)/posix.payload.o $(DRIVERS_DIR)/driver_app.ld
 	$(LD) -m elf_i386 -T $(DRIVERS_DIR)/driver_app.ld --no-warn-rwx-segments $(DRV_APP_ENTRY_O) $(DRV_APP_STUB_O) $(DRIVERS_BUILD_DIR)/posix.payload.o -o $@.elf
+	$(OBJCOPY) --set-section-flags .bss=alloc,load,contents -j .text -j .rodata -j .data -j .bss -O binary $@.elf $@
+	@rm -f $@.elf
+	@SIZE=$$(stat -c%s "$@" 2>/dev/null || stat -f%z "$@" 2>/dev/null); \
+	echo "[drivers] ✓ Created executable driver app: $@ ($$SIZE bytes)"
+
+SLATE_SRCS := $(wildcard $(DRIVERS_DIR)/slate/*.c)
+SLATE_OBJS := $(patsubst $(DRIVERS_DIR)/slate/%.c,$(DRIVERS_BUILD_DIR)/slate_obj/%.o,$(SLATE_SRCS))
+
+$(DRIVERS_BUILD_DIR)/slate_obj/%.o: $(DRIVERS_DIR)/slate/%.c $(DRIVERS_DIR)/slate/slate_common.h $(DRIVERS_DIR)/kmd_api.h $(PROJECT_ROOT)/include/slate_settings.h
+	@mkdir -p $(dir $@)
+	$(CC) $(KMD_CFLAGS) -I$(PROJECT_ROOT)/include -c $< -o $@
+
+$(DRIVERS_BUILD_DIR)/slate.pass1.elf: $(KMD_CRT_O) $(SLATE_OBJS) $(KMD_STUB_O) $(DRIVERS_DIR)/kmd.ld
+	@mkdir -p $(dir $@)
+	$(LD) $(KMD_LD_FLAGS) $(KMD_CRT_O) $(SLATE_OBJS) $(KMD_STUB_O) -o $@
+
+$(DRIVERS_BUILD_DIR)/slate.relocs.s: $(DRIVERS_BUILD_DIR)/slate.pass1.elf $(TOOLS_DIR)/build_kmd.py $(KSYMS_FILE)
+	$(PYTHON) $(TOOLS_DIR)/build_kmd.py $< --emit-self-relocs-s $@ --name slate --author "IPO_OS_Software" --description "Slate Graphical Shell for IPO_OS" $(KMD_KSYMS_ARG)
+
+$(DRIVERS_BUILD_DIR)/slate.relocs.o: $(DRIVERS_BUILD_DIR)/slate.relocs.s
+	$(CC) -m32 -c $< -o $@
+
+$(DRIVERS_BUILD_DIR)/slate.pass2.elf: $(KMD_CRT_O) $(SLATE_OBJS) $(DRIVERS_BUILD_DIR)/slate.relocs.o $(DRIVERS_DIR)/kmd.ld
+	$(LD) $(KMD_LD_FLAGS) $(KMD_CRT_O) $(SLATE_OBJS) $(DRIVERS_BUILD_DIR)/slate.relocs.o -o $@
+
+$(DRIVERS_BUILD_DIR)/slate.kmd: $(DRIVERS_BUILD_DIR)/slate.pass2.elf $(TOOLS_DIR)/build_kmd.py $(KSYMS_FILE)
+	$(PYTHON) $(TOOLS_DIR)/build_kmd.py $< -o $@ $(KMD_KSYMS_ARG)
+
+$(DRIVERS_BUILD_DIR)/slate.payload.S: $(DRIVERS_BUILD_DIR)/slate.kmd
+	@printf '.section .rodata\n.global kmd_driver_name\n.global kmd_payload_start\n.global kmd_payload_end\nkmd_driver_name:\n    .asciz "slate"\n.balign 4\nkmd_payload_start:\n    .incbin "slate.kmd"\nkmd_payload_end:\n' > $@
+
+$(DRIVERS_BUILD_DIR)/slate.payload.o: $(DRIVERS_BUILD_DIR)/slate.payload.S $(DRIVERS_BUILD_DIR)/slate.kmd
+	$(CC) -m32 -fno-pic -fno-pie -I$(DRIVERS_BUILD_DIR) -c $< -o $@
+
+$(DRIVERS_BUILD_DIR)/slate: $(DRV_APP_ENTRY_O) $(DRV_APP_STUB_O) $(DRIVERS_BUILD_DIR)/slate.payload.o $(DRIVERS_DIR)/driver_app.ld
+	$(LD) -m elf_i386 -T $(DRIVERS_DIR)/driver_app.ld --no-warn-rwx-segments $(DRV_APP_ENTRY_O) $(DRV_APP_STUB_O) $(DRIVERS_BUILD_DIR)/slate.payload.o -o $@.elf
 	$(OBJCOPY) --set-section-flags .bss=alloc,load,contents -j .text -j .rodata -j .data -j .bss -O binary $@.elf $@
 	@rm -f $@.elf
 	@SIZE=$$(stat -c%s "$@" 2>/dev/null || stat -f%z "$@" 2>/dev/null); \

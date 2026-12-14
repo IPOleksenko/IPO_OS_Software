@@ -1,0 +1,6 @@
+name=FPS Meter
+desc=Real-time frame rate and latency monitor
+exec=/applications/fps_meter
+icon=/system/icons/fps_meter.ico
+category=tools
+type=gui

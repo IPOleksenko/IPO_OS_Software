@@ -1,0 +1,6 @@
+name=Network Protocol Driver
+desc=Core packet routing and socket driver
+exec=/drivers/net
+icon=/system/icons/net.ico
+category=drivers
+type=driver

@@ -1,0 +1,6 @@
+name=Space Invaders
+desc=Classic arcade alien defense shooter
+exec=/applications/invaders
+icon=/system/icons/invaders.ico
+category=games
+type=gui

@@ -1,0 +1,6 @@
+name=3D Audio & Scene Demo
+desc=Interactive 3D scene and spatial audio test
+exec=/applications/sdk_3d_audio_demo
+icon=/system/icons/sdk_3d_audio_demo.ico
+category=tools
+type=gui

@@ -1,0 +1,6 @@
+name=MIDI & Instrument Driver
+desc=Hardware MPU-401, Serial COM2, OPL3 & Network MIDI Hub
+exec=/drivers/midi
+icon=/system/icons/midi.ico
+category=drivers
+type=driver

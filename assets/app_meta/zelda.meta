@@ -1,0 +1,6 @@
+name=The Legend of Zelda
+desc=Classic top-down action adventure
+exec=/applications/zelda
+icon=/system/icons/zelda.ico
+category=games
+type=gui

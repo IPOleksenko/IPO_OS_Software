@@ -67,7 +67,7 @@ def main():
     parser.add_argument("--boot", type=Path, default=repo_root / "build" / "boot" / "boot.bin", help="Bootloader binary")
     parser.add_argument("--kernel", type=Path, default=repo_root / "build" / "kernel" / "kernel.bin", help="Kernel binary")
     parser.add_argument("--qemu", type=str, default="qemu-system-x86_64", help="QEMU executable")
-    parser.add_argument("--size-mb", type=int, default=128, help="Disk size in megabytes")
+    parser.add_argument("--size-mb", type=int, default=2048, help="Disk size in megabytes (default: 2048)")
     parser.add_argument("--force", action="store_true", help="Force reformat even if already formatted")
     parser.add_argument("--timeout", type=float, default=120.0, help="Maximum timeout in seconds to wait for OS mount")
     args = parser.parse_args()

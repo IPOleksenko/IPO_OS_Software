@@ -1,0 +1,6 @@
+name=3D Gears Demo
+desc=Interlocking 3D mechanical gears benchmark
+exec=/applications/gl_gears
+icon=/system/icons/gl_gears.ico
+category=tools
+type=gui

@@ -1,0 +1,6 @@
+name=Ping Pong
+desc=1P and 2P classic arcade table tennis
+exec=/applications/pong
+icon=/system/icons/pong.ico
+category=games
+type=gui

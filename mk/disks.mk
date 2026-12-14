@@ -30,13 +30,13 @@ font-databases:
 # ------------------------------------------------------------------------------
 # Create raw virtual disk image if not exists
 # ------------------------------------------------------------------------------
-DISK_SIZE_MB ?= 2048
+DISK_SIZE_MB ?= 4096
 
 create-disk: require-disk
 	@if [ ! -f "$(DISK)" ]; then \
 		echo "[disk] Creating $(DISK_SIZE_MB)MB raw disk image: $(DISK)"; \
 		mkdir -p "$$(dirname "$(DISK)")"; \
-		dd if=/dev/zero of="$(DISK)" bs=1M count=$(DISK_SIZE_MB) status=none; \
+		truncate -s $(DISK_SIZE_MB)M "$(DISK)" 2>/dev/null || dd if=/dev/zero of="$(DISK)" bs=1M count=$(DISK_SIZE_MB) status=none; \
 	else \
 		echo "[disk] Disk image already exists: $(DISK)"; \
 	fi
@@ -59,7 +59,7 @@ format-disk: require-disk create-disk
 # Must explicitly specify disk path (disk must already be formatted by IPO_OS):
 #   make load-apps DISK=/path/to/disk.img
 # ------------------------------------------------------------------------------
-load-apps: require-disk font-databases
+load-apps: require-disk font-databases icons
 	@echo "[disk] Loading applications onto target disk: $(DISK)"
 	@$(PYTHON) $(TOOLS_DIR)/load_applications.py --disk "$(DISK)" --start-lba $(START_LBA)
 

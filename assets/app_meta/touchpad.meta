@@ -1,0 +1,6 @@
+name=Touchpad Input Driver
+desc=Pointer acceleration, tap and scroll driver
+exec=/drivers/touchpad
+icon=/system/icons/touchpad.ico
+category=drivers
+type=driver

@@ -1,0 +1,6 @@
+name=Tetris
+desc=Classic falling-block puzzle game
+exec=/applications/tetris
+icon=/system/icons/tetris.ico
+category=games
+type=gui

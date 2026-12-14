@@ -1,0 +1,6 @@
+name=Microphone Driver
+desc=Hardware HDA/AC97/VirtIO-Sound audio capture and mic DSP driver
+exec=/drivers/microphone
+icon=/system/icons/microphone.ico
+category=drivers
+type=driver

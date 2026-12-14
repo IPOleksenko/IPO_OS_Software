@@ -1,0 +1,6 @@
+name=Network Ping
+desc=ICMP echo network reachability diagnostic
+exec=/applications/ping
+icon=/system/icons/ping.ico
+category=tools
+type=cli

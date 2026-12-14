@@ -1,0 +1,6 @@
+name=DOOM
+desc=Classic first-person action shooter
+exec=/applications/doom
+icon=/system/icons/doom.ico
+category=games
+type=gui

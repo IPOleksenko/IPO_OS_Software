@@ -1,0 +1,6 @@
+name=ELF Linker (ld)
+desc=Static and executable ELF binary linker
+exec=/applications/ld
+icon=/system/icons/ld.ico
+category=dev
+type=cli

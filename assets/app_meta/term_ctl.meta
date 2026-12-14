@@ -1,0 +1,6 @@
+name=Terminal Scripting
+desc=Inject and automate console input commands
+exec=/applications/term_ctl
+icon=/system/icons/term_ctl.ico
+category=tools
+type=cli

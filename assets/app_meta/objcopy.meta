@@ -1,0 +1,6 @@
+name=Object Converter (objcopy)
+desc=Copy and translate object files
+exec=/applications/objcopy
+icon=/system/icons/objcopy.ico
+category=dev
+type=cli

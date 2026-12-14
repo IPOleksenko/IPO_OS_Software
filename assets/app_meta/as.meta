@@ -1,0 +1,6 @@
+name=Object Assembler (as)
+desc=Native machine code assembler
+exec=/applications/as
+icon=/system/icons/as.ico
+category=dev
+type=cli

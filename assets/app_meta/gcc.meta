@@ -1,0 +1,6 @@
+name=GCC Compiler
+desc=C optimizing compiler
+exec=/applications/gcc
+icon=/system/icons/gcc.ico
+category=dev
+type=cli

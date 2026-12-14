@@ -1,0 +1,6 @@
+name=NASM Assembler
+desc=Portable x86 / x86-64 macro assembler
+exec=/applications/nasm
+icon=/system/icons/nasm.ico
+category=dev
+type=cli

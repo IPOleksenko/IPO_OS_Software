@@ -1,0 +1,6 @@
+name=Symbol Stripper (strip)
+desc=Remove debug symbols from compiled binaries
+exec=/applications/strip
+icon=/system/icons/strip.ico
+category=dev
+type=cli

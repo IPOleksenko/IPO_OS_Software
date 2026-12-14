@@ -1,0 +1,6 @@
+name=GlyphEdit
+desc=Full-screen modal terminal text and code editor
+exec=/applications/edit
+icon=/system/icons/edit.ico
+category=tools
+type=cli

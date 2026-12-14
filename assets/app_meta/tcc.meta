@@ -1,0 +1,6 @@
+name=Tiny C Compiler
+desc=Fast single-pass C compiler
+exec=/applications/tcc
+icon=/system/icons/tcc.ico
+category=dev
+type=cli

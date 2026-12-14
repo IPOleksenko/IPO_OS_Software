@@ -1,0 +1,6 @@
+name=Chinese Keymap
+desc=Switch active keyboard layout to Chinese
+exec=/applications/lang_zh
+icon=/system/icons/lang_zh.ico
+category=tools
+type=cli

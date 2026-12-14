@@ -1,0 +1,6 @@
+name=Snake
+desc=Classic arcade serpent game
+exec=/applications/snake
+icon=/system/icons/snake.ico
+category=games
+type=gui

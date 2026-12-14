@@ -1,0 +1,6 @@
+name=Archive Indexer (ranlib)
+desc=Generate symbol index for static libraries
+exec=/applications/ranlib
+icon=/system/icons/ranlib.ico
+category=dev
+type=cli

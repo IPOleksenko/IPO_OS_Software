@@ -1,0 +1,6 @@
+name=SENSE: The Game
+desc=Full-screen arcade balance challenge
+exec=/applications/SENSE: The Game
+icon=/system/icons/sense.ico
+category=games
+type=gui

@@ -1,0 +1,6 @@
+name=Pokemon Red
+desc=Classic creature collection RPG adventure
+exec=/applications/pokered
+icon=/system/icons/pokered.ico
+category=games
+type=gui

@@ -1,0 +1,6 @@
+name=3D Cube Demo
+desc=Rotating 3D shaded geometry demo
+exec=/applications/gl_cube
+icon=/system/icons/gl_cube.ico
+category=tools
+type=gui

@@ -1,0 +1,6 @@
+name=Console Font Switcher
+desc=Switch terminal raster font profiles
+exec=/applications/setfont
+icon=/system/icons/setfont.ico
+category=tools
+type=cli

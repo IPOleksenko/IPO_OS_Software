@@ -1,0 +1,6 @@
+name=Binary Format Manager
+desc=Register custom executable runner handlers
+exec=/applications/binfmt
+icon=/system/icons/binfmt.ico
+category=tools
+type=cli

@@ -1,0 +1,6 @@
+name=Web Server
+desc=Built-in HTTP/1.1 file and web hosting server
+exec=/applications/hosting_server
+icon=/system/icons/hosting_server.ico
+category=tools
+type=cli

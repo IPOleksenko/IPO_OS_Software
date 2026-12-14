@@ -1,0 +1,6 @@
+name=Super Mario
+desc=Classic side-scrolling platformer
+exec=/applications/mario
+icon=/system/icons/mario.ico
+category=games
+type=gui

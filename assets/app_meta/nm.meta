@@ -1,0 +1,6 @@
+name=Symbol Lister (nm)
+desc=Inspect symbols exported by object files
+exec=/applications/nm
+icon=/system/icons/nm.ico
+category=dev
+type=cli

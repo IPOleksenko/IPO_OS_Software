@@ -3,7 +3,11 @@
 /drivers/rtl8139
 /drivers/touchpad
 /drivers/gamepad
+/drivers/microphone
+/drivers/midi
 /drivers/ashen_sys
 /drivers/posix
 /applications/binfmt
+
+/drivers/slate
 

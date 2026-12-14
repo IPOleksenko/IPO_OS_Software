@@ -1,0 +1,6 @@
+name=Quake
+desc=Classic 3D arena shooter
+exec=/applications/quake
+icon=/system/icons/quake.ico
+category=games
+type=gui

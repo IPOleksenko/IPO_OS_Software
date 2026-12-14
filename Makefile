@@ -17,7 +17,10 @@ SENSE_SUBMODULE_MARKER := $(SENSE_SUBMODULE_DIR)/app/src/main/cpp/main.cpp
 GIT_SUBMODULE_DIR      := third_party/git
 GIT_SUBMODULE_MARKER   := $(GIT_SUBMODULE_DIR)/git.c
 
-all: check-submodules lib drivers applications toolchain font-databases
+all: check-submodules lib drivers applications toolchain font-databases icons
+
+icons:
+	@$(PYTHON) $(TOOLS_DIR)/generate_icons.py --project-root $(PROJECT_ROOT) --out-dir $(BUILD)/system/icons
 
 check-submodules:
 	@if [ ! -f "$(SENSE_SUBMODULE_MARKER)" ] || [ ! -f "$(GIT_SUBMODULE_MARKER)" ]; then \
@@ -34,4 +37,4 @@ check-submodules:
 		fi; \
 	fi
 
-.PHONY: all check-submodules lib drivers applications toolchain font-databases load-apps load-firefox format-disk create-disk live-image clean clean-all
+.PHONY: all check-submodules lib drivers applications toolchain font-databases icons load-apps load-firefox format-disk create-disk live-image clean clean-all

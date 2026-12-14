@@ -1,0 +1,6 @@
+name=Spacewar!
+desc=Two-ship orbital gravity dogfight
+exec=/applications/spacewar
+icon=/system/icons/spacewar.ico
+category=games
+type=gui

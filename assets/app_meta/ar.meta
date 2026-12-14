@@ -1,0 +1,6 @@
+name=Archive Librarian (ar)
+desc=Create and modify static library archives
+exec=/applications/ar
+icon=/system/icons/ar.ico
+category=dev
+type=cli

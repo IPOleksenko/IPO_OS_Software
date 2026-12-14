@@ -1,0 +1,6 @@
+name=Ukrainian Keymap
+desc=Switch active keyboard layout to Ukrainian
+exec=/applications/lang_ua
+icon=/system/icons/lang_ua.ico
+category=tools
+type=cli

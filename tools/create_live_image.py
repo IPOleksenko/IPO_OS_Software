@@ -2,7 +2,7 @@
 """
 tools/create_live_image.py - Builds a unified, bootable Live USB image for IPO_OS.
 
-Layout of the unified Live USB medium (128 MB raw disk):
+Layout of the unified Live USB medium (2048 MB / 2 GB raw disk by default):
   Sector 0 (LBA 0):       Protective MBR (Type 0xEE) + Bootloader
   Sectors 1..33:          GPT Header & Partition Entries (populated dynamically on boot)
   Sectors 34..N:          Kernel binary
@@ -122,7 +122,7 @@ def main():
     parser.add_argument("--kernel", type=Path, default=repo_root / "build" / "kernel" / "kernel.bin")
     parser.add_argument("--disk", type=Path, default=repo_root / "build" / "disks" / "disk.img")
     parser.add_argument("--output", type=Path, default=repo_root / "build" / "IPO_OS.img")
-    parser.add_argument("--size-mb", type=int, default=512)
+    parser.add_argument("--size-mb", type=int, default=2048)
 
     args = parser.parse_args()
 

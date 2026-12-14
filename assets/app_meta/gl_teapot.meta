@@ -1,0 +1,6 @@
+name=3D Teapot Demo
+desc=Shaded 3D teapot rendering demo
+exec=/applications/gl_teapot
+icon=/system/icons/gl_teapot.ico
+category=tools
+type=gui

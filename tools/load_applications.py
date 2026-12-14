@@ -153,6 +153,32 @@ def load_applications_to_disk(
     safe_mkdir(disk, "/lib")
     safe_mkdir(disk, "/fonts")
     safe_mkdir(disk, "/include")
+    for sdir in (
+        "/system",
+        "/system/config",
+        "/system/services",
+        "/system/themes",
+        "/system/layouts",
+        "/system/icons",
+        "/system/meta",
+        "/system/fonts",
+        "/system/data",
+        "/home",
+        "/home/user",
+        "/home/user/Desktop",
+        "/home/user/Documents",
+        "/home/user/Downloads",
+        "/home/user/Pictures",
+        "/home/user/Music",
+        "/home/user/Videos",
+        "/saves",
+    ):
+        safe_mkdir(disk, sdir)
+    for stale_drv in ("/drivers/linux_de", "/drivers/linux_de.kmd"):
+        try:
+            disk.delete(stale_drv)
+        except Exception:
+            pass
 
     # Autorun file
     autorun_file = project_root / "assets" / "autorun"
@@ -174,14 +200,23 @@ def load_applications_to_disk(
         for app in app_files:
             app_name = app.name[:-4] if app.name.endswith(".bin") else app.name
             safe_put_executable(disk, app, f"/applications/{app_name}")
+            meta_src = project_root / "applications" / app_name / f"{app_name}.meta"
+            if meta_src.exists():
+                safe_put(disk, meta_src, f"/system/meta/{app_name}.meta")
+        try:
+            for existing, _ in disk.ls("/applications"):
+                if existing.endswith(".meta"):
+                    disk.delete(f"/applications/{existing}")
+        except Exception:
+            pass
 
     # 1b. Upload executable driver applications to /drivers
     drivers_dir = project_root / "build" / "drivers"
     if drivers_dir.is_dir():
         try:
-            for existing in disk.ls("/drivers"):
+            for existing, _ in disk.ls("/drivers"):
                 if existing.endswith(".kmd"):
-                    disk.rm(f"/drivers/{existing}")
+                    disk.delete(f"/drivers/{existing}")
         except Exception:
             pass
         drv_apps = sorted(
@@ -297,9 +332,62 @@ def load_applications_to_disk(
 
     # Remove deprecated custom browser binary if present
     try:
-        disk.rm("/applications/browser")
+        disk.delete("/applications/browser")
     except Exception:
         pass
+
+    # 5b. Upload generated/system .ico icons and customizable layout files
+    icons_dir = project_root / "build" / "system" / "icons"
+    if not icons_dir.is_dir() or not any(icons_dir.glob("*.ico")):
+        gen_script = project_root / "tools" / "generate_icons.py"
+        if gen_script.is_file():
+            subprocess.run(
+                [sys.executable, str(gen_script), "--project-root", str(project_root), "--out-dir", str(icons_dir)],
+                check=False,
+            )
+    if icons_dir.is_dir():
+        for stale_sense_sub in ("/system/icons/SENSE: The Game/icon.ico", "/system/icons/SENSE: The Game",
+                                "/system/icons/SENSE-The-Game/icon.ico", "/system/icons/SENSE-The-Game"):
+            try:
+                disk.delete(stale_sense_sub)
+            except Exception:
+                pass
+        try:
+            for existing, _ in disk.ls("/system/icons"):
+                if existing.endswith(".bmp"):
+                    disk.delete(f"/system/icons/{existing}")
+        except Exception:
+            pass
+        ico_files = sorted(icons_dir.glob("*.ico"))
+        if ico_files:
+            print(f"Uploading {len(ico_files)} system/application .ico icon(s) to /system/icons...")
+            for ico in ico_files:
+                safe_put(disk, ico, f"/system/icons/{ico.name}")
+
+    sense_ico = project_root / "third_party" / "SENSE-The-Game" / "app" / "src" / "main" / "assets" / "icon.ico"
+    if sense_ico.is_file():
+        safe_put(disk, sense_ico, "/system/icons/sense.ico")
+
+    layouts_dir = project_root / "assets" / "layouts"
+    if layouts_dir.is_dir():
+        for stale_lay in ("/system/layouts/win11_modern.lay", "/system/layouts/win10_classic.lay"):
+            try:
+                disk.delete(stale_lay)
+            except Exception:
+                pass
+        lay_files = sorted(layouts_dir.glob("*.lay"))
+        if lay_files:
+            print(f"Uploading {len(lay_files)} layout profile(s) to /system/layouts...")
+            for lf in lay_files:
+                safe_put(disk, lf, f"/system/layouts/{lf.name}")
+
+    app_meta_dir = project_root / "assets" / "app_meta"
+    if app_meta_dir.is_dir():
+        meta_files = sorted(app_meta_dir.glob("*.meta"))
+        if meta_files:
+            print(f"Uploading {len(meta_files)} application metadata file(s) to /system/meta...")
+            for mf in meta_files:
+                safe_put(disk, mf, f"/system/meta/{mf.name}")
 
     # 6. Upload Firefox (x86_64 ELF64) + Alpine/GTK3/Wayland sysroot when present and disk has enough space (or --with-firefox)
     ports_dir = project_root / "ports"

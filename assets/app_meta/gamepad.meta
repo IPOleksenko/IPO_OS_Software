@@ -1,0 +1,6 @@
+name=Gamepad Input Driver
+desc=Controller button and axis mapping driver
+exec=/drivers/gamepad
+icon=/system/icons/gamepad.ico
+category=drivers
+type=driver

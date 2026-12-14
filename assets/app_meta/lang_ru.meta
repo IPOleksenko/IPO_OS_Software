@@ -1,0 +1,6 @@
+name=Russian Keymap
+desc=Switch active keyboard layout to Russian
+exec=/applications/lang_ru
+icon=/system/icons/lang_ru.ico
+category=tools
+type=cli

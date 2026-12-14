@@ -1,0 +1,6 @@
+name=Minesweeper
+desc=Configurable grid logic minefield puzzle
+exec=/applications/minesweeper
+icon=/system/icons/minesweeper.ico
+category=games
+type=gui

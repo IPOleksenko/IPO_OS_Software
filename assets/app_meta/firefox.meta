@@ -1,0 +1,7 @@
+name=Firefox
+desc=Web browser with full web page rendering
+exec=/applications/firefox
+icon=/system/icons/firefox.ico
+category=tools
+type=gui
+extensions=.html,.htm

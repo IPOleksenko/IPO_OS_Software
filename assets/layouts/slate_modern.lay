@@ -1,0 +1,101 @@
+# Slate Desktop Layout Profile: Slate Modern (Default)
+# Edit any key below and click Settings -> Personalization -> Reload Files
+# or run 'slate reload' in Terminal to apply changes immediately.
+name=Slate Modern
+
+# --- Desktop Icons & Labels ---
+desk_pad_x=18
+desk_pad_y=18
+desk_cell_w=96
+desk_cell_h=94
+desk_icon_sz=36
+desk_icon_y=8
+desk_label_y=50
+# Label alignment: center | left | right
+desk_label_align=center
+desk_label_lines=2
+desk_label_shadow=1
+
+# --- Taskbar Geometry & Items ---
+# tb_edge: bottom | top
+tb_edge=bottom
+tb_height=44
+tb_floating=0
+tb_margin_x=12
+tb_margin_y=8
+tb_radius=1
+# tb_item_align: center | left
+tb_item_align=center
+tb_start_w=40
+tb_start_text=0
+tb_search_w=138
+tb_pin_w=36
+tb_win_w=126
+tb_btn_gap=4
+tb_show_labels=1
+# tb_indicator_pos: bottom | top
+tb_indicator_pos=bottom
+tb_indicator_w=20
+tb_indicator_h=3
+tb_show_fps=1
+tb_show_vol=1
+tb_show_lang=1
+tb_show_notif=1
+tb_show_clock=1
+tb_show_desktop_btn=1
+
+# --- Start Menu ---
+# sm_style: modern | classic
+sm_style=modern
+sm_w=640
+sm_h=496
+# sm_align: auto | center | left
+sm_align=auto
+sm_offset_x=0
+sm_offset_y=8
+sm_radius=1
+sm_pad=14
+sm_search_h=32
+sm_rail_w=148
+sm_row_h=28
+sm_header_h=44
+sm_footer_h=44
+sm_show_folders=1
+sm_cols=5
+
+# --- Window Decorations & Buttons ---
+win_title_h=30
+win_border_px=1
+win_radius=1
+win_shadow=1
+# win_title_align: left | center
+win_title_align=left
+# win_btn_order: comma-separated min,max,close (e.g. min,max,close or close,min,max)
+win_btn_order=min,max,close
+# win_btn_side: right | left
+win_btn_side=right
+# win_btn_style: flat | pill
+win_btn_style=flat
+win_btn_w=36
+win_btn_h=24
+win_btn_gap=1
+win_close_accent=1
+win_resize_grip=1
+
+# --- Explorer, Context Menus & Flyouts ---
+fs_toolbar_h=66
+fs_sidebar_w=152
+fs_preview_w=212
+fs_row_h=24
+fs_grid_cell_w=112
+fs_grid_cell_h=88
+fs_grid_label_align=center
+ctx_w=194
+ctx_row_h=24
+flyout_radius=1
+notif_w=308
+notif_h=264
+quick_w=276
+quick_h=204
+clock_w=246
+clock_h=156

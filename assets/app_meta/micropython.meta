@@ -1,0 +1,7 @@
+name=MicroPython
+desc=Lightweight Python 3 scripting interpreter
+exec=/applications/micropython
+icon=/system/icons/micropython.ico
+category=dev
+type=cli
+extensions=.py

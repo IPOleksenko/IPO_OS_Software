@@ -1,0 +1,6 @@
+name=Ashen Realms
+desc=Cooperative dark fantasy action RPG world
+exec=/applications/ashen_realms
+icon=/system/icons/ashen_realms.ico
+category=games
+type=gui

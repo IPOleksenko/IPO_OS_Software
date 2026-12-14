@@ -1,0 +1,6 @@
+name=GPU Diagnostics
+desc=Inspect graphics adapter and switch render mode
+exec=/applications/gpu_info
+icon=/system/icons/gpu_info.ico
+category=tools
+type=cli

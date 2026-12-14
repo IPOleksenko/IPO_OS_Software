@@ -1,0 +1,6 @@
+name=Disassembler (objdump)
+desc=Inspect executable headers and assembly
+exec=/applications/objdump
+icon=/system/icons/objdump.ico
+category=dev
+type=cli

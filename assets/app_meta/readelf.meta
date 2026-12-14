@@ -1,0 +1,6 @@
+name=ELF Inspector (readelf)
+desc=Display detailed ELF section and symbol info
+exec=/applications/readelf
+icon=/system/icons/readelf.ico
+category=dev
+type=cli

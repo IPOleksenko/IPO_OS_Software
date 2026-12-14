@@ -1,0 +1,6 @@
+name=Pac-Man
+desc=Classic arcade maze chaser
+exec=/applications/pacman
+icon=/system/icons/pacman.ico
+category=games
+type=gui

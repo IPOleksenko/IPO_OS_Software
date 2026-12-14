@@ -1,0 +1,6 @@
+name=G++ Compiler
+desc=C++ optimizing compiler
+exec=/applications/g++
+icon=/system/icons/gxx.ico
+category=dev
+type=cli

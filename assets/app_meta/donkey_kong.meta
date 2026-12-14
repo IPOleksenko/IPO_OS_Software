@@ -1,0 +1,6 @@
+name=Donkey Kong
+desc=Classic arcade platformer challenge
+exec=/applications/donkey_kong
+icon=/system/icons/donkey_kong.ico
+category=games
+type=gui

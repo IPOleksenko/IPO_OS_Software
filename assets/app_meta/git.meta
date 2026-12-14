@@ -1,0 +1,6 @@
+name=Git
+desc=Distributed version control system
+exec=/applications/git
+icon=/system/icons/git.ico
+category=dev
+type=cli

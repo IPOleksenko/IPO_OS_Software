@@ -1,0 +1,6 @@
+name=Wolfenstein 3D
+desc=Classic raycasting action shooter
+exec=/applications/wolf3d
+icon=/system/icons/wolf3d.ico
+category=games
+type=gui

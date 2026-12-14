@@ -1,0 +1,6 @@
+name=Maze
+desc=Procedural multi-difficulty maze generator
+exec=/applications/maze
+icon=/system/icons/maze.ico
+category=games
+type=gui

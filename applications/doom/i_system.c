@@ -76,14 +76,17 @@ void I_Quit(void) {
 
 void I_Error(char *error, ...) {
     va_list argptr;
-
-    I_ShutdownGraphics();
+    char errbuf[256];
 
     va_start(argptr, error);
-    printf("\n[DOOM ERROR] ");
-    vprintf(error, argptr);
-    printf("\n");
+    vsnprintf(errbuf, sizeof(errbuf), error, argptr);
     va_end(argptr);
+
+    printf("\n[DOOM ERROR] %s\n", errbuf);
+
+    I_ShutdownSound();
+    I_ShutdownMusic();
+    I_ShutdownGraphics();
 
     if (demorecording) {
         G_CheckDemoStatus();

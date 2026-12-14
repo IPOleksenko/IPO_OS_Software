@@ -1,5 +1,5 @@
 /*
- * ping - Real ICMP Network Utility for IPO_OS
+ * ping - ICMP Network Utility for IPO_OS
  *
  * Sends ICMP Echo Requests over Ethernet / RTL8139 / Loopback
  * and processes authentic ICMP Echo Replies with microsecond-precision RTT.

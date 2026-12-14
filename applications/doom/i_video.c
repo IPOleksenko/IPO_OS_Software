@@ -97,6 +97,8 @@ static uint8_t find_nearest_wm_color(uint8_t r, uint8_t g, uint8_t b) {
 
 static void poll_wm_events(void);
 static bool ensure_x_lut(int dst_w);
+static void doom_release_all_keys(void);
+static void doom_ps2_hook_unregister(void);
 
 void I_InitGraphics(void) {
     if (s_graphics_inited) return;
@@ -148,6 +150,8 @@ void I_InitGraphics(void) {
 }
 
 void I_ShutdownGraphics(void) {
+    doom_release_all_keys();
+    doom_ps2_hook_unregister();
     if (!s_graphics_inited) return;
 
     if (s_win && wm_is_window_valid(s_win)) {
@@ -550,6 +554,28 @@ static boolean doom_handle_wm_hotkey(uint8_t make, boolean is_e0, boolean is_rel
     shift_held = s_ps2_lshift || s_ps2_rshift;
     alt_held   = s_ps2_lalt   || s_ps2_ralt;
 
+    if (alt_held && !is_e0 && make == 0x3Eu) { /* Alt+F4: clean DOOM exit & release exclusive PS/2 hook */
+        doom_release_all_keys();
+        doom_ps2_hook_unregister();
+        I_Quit();
+        return true;
+    }
+
+    if ((is_e0 && (make == 0x5Bu || make == 0x5Cu)) ||
+        (ctrl_held && alt_held && !is_e0 && (make == 0x14u || make == 0x12u))) {
+        /* Win/Super or Ctrl+Alt+T/E: release PS/2 hook & minimize/unfullscreen so OS remains accessible */
+        doom_release_all_keys();
+        doom_ps2_hook_unregister();
+        if (s_win) {
+            if (s_win->fullscreen) {
+                wm_set_fullscreen(s_win, false);
+                wm_set_cursor_visible(s_win, true);
+            }
+            wm_minimize(s_win);
+        }
+        return true;
+    }
+
     if (!is_e0 && make == 0x57u && s_win) { /* F11: toggle WM fullscreen */
         boolean next_fs = !s_win->fullscreen;
         wm_set_fullscreen(s_win, next_fs);
@@ -684,7 +710,7 @@ static void poll_wm_events(void) {
         return;
     }
 
-    focused = (wm_get_focused() == s_win);
+    focused = (wm_get_focused() == s_win) && !s_win->minimized;
     doom_ps2_hook_sync(focused);
 
     while (wm_poll_event(s_win, &wev)) {

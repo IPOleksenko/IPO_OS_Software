@@ -7218,9 +7218,8 @@ static float *stbi__hdr_load(stbi__context *s, int *x, int *y, int *comp, int re
       for (j=0; j < height; ++j) {
          for (i=0; i < width; ++i) {
             stbi_uc rgbe[4];
-           main_decode_loop:
             stbi__getn(s, rgbe, 4);
-            stbi__hdr_convert(hdr_data + j * width * req_comp + i * req_comp, rgbe, req_comp);
+            stbi__hdr_convert(hdr_data + ((size_t)j * (size_t)width + (size_t)i) * (size_t)req_comp, rgbe, req_comp);
          }
       }
    } else {
@@ -7235,15 +7234,20 @@ static float *stbi__hdr_load(stbi__context *s, int *x, int *y, int *comp, int re
             // not run-length encoded, so we have to actually use THIS data as a decoded
             // pixel (note this can't be a valid pixel--one of RGB must be >= 128)
             stbi_uc rgbe[4];
+            int start_row = j;
             rgbe[0] = (stbi_uc) c1;
             rgbe[1] = (stbi_uc) c2;
             rgbe[2] = (stbi_uc) len;
             rgbe[3] = (stbi_uc) stbi__get8(s);
-            stbi__hdr_convert(hdr_data, rgbe, req_comp);
-            i = 1;
-            j = 0;
+            stbi__hdr_convert(hdr_data + (size_t)start_row * (size_t)width * (size_t)req_comp, rgbe, req_comp);
             STBI_FREE(scanline);
-            goto main_decode_loop; // yes, this makes no sense
+            for (j = start_row; j < height; ++j) {
+               for (i = (j == start_row ? 1 : 0); i < width; ++i) {
+                  stbi__getn(s, rgbe, 4);
+                  stbi__hdr_convert(hdr_data + ((size_t)j * (size_t)width + (size_t)i) * (size_t)req_comp, rgbe, req_comp);
+               }
+            }
+            return hdr_data;
          }
          len <<= 8;
          len |= stbi__get8(s);

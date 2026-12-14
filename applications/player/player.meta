@@ -1,0 +1,7 @@
+name=PrismPlay
+desc=Streaming photo, video and audio player with alpha support and high FPS
+exec=/applications/player
+icon=/system/icons/player.ico
+category=tools
+type=gui
+extensions=.png,.jpg,.jpeg,.gif,.bmp,.tga,.webp,.hdr,.qoi,.avi,.y4m,.fli,.flc,.mp4,.mov,.wav,.aiff,.au,.aac,.m4a

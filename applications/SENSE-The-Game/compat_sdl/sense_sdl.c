@@ -2827,9 +2827,9 @@ static void pump_all_inputs(void) {
     if (s_active_win) {
         if (s_active_win->wm_win) {
             if (!wm_is_window_valid(s_active_win->wm_win) || !wm_session_active() ||
-                system_is_interrupted()) {
-                if (!s_active_win->closed) {
-                    s_active_win->closed = true;
+                system_is_interrupted() || s_active_win->closed) {
+                s_active_win->closed = true;
+                if (s_evq_head == s_evq_tail) {
                     SDL_Event q;
                     memset(&q, 0, sizeof(q));
                     q.type = SDL_QUIT;
@@ -2858,12 +2858,14 @@ static void pump_all_inputs(void) {
                 }
             }
         } else if (s_active_win->direct_gfx) {
-            if (system_is_interrupted() && !s_active_win->closed) {
+            if (system_is_interrupted() || s_active_win->closed) {
                 s_active_win->closed = true;
-                SDL_Event q;
-                memset(&q, 0, sizeof(q));
-                q.type = SDL_QUIT;
-                sdl_push_event(&q);
+                if (s_evq_head == s_evq_tail) {
+                    SDL_Event q;
+                    memset(&q, 0, sizeof(q));
+                    q.type = SDL_QUIT;
+                    sdl_push_event(&q);
+                }
             } else {
                 keyboard_poll();
                 uint8_t raw;

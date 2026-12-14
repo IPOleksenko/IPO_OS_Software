@@ -1,0 +1,7 @@
+name=FrameCut
+desc=Non-linear video timeline, overlays, titles and audio editor
+exec=/applications/videoedit
+icon=/system/icons/videoedit.ico
+category=tools
+type=gui
+extensions=.avi,.y4m,.gif,.png,.wav

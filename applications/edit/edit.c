@@ -23,6 +23,7 @@
 #include <syscall.h>
 #include <vga.h>
 #include <vga_gfx.h>
+#include <wm.h>
 #include <ioport.h>
 #include <memory/kmalloc.h>
 #include <file_system/ipo_fs.h>
@@ -168,6 +169,95 @@ static uint16_t saved_cursor = 0;
 static uint16_t *back_buffer = NULL;
 static size_t vga_screen_cells = 0;
 static size_t vga_screen_bytes = 0;
+static wm_window_t *s_wm_win = NULL;
+static bool s_wm_shift = false;
+static bool s_wm_ctrl = false;
+static bool s_wm_close_req = false;
+static int  s_wm_cw = 8;
+static int  s_wm_ch = 16;
+
+static inline bool edit_shift_pressed(void) {
+    return s_wm_win ? s_wm_shift : keyboard_is_shift_pressed();
+}
+
+static inline bool edit_ctrl_pressed(void) {
+    return s_wm_win ? s_wm_ctrl : keyboard_is_ctrl_pressed();
+}
+
+static void edit_present_wm(int cur_pos, bool show_cur) {
+    if (!s_wm_win || !s_wm_win->framebuf || !back_buffer) return;
+    uint16_t gw = vga_get_width();
+    uint16_t gh = vga_get_height();
+    uint8_t *fb = s_wm_win->framebuf;
+    int bw = (int)s_wm_win->w;
+    int bh = (int)s_wm_win->h;
+    int cw = s_wm_cw, ch = s_wm_ch;
+    for (int r = 0; r < (int)gh; r++) {
+        int py0 = r * ch;
+        if (py0 >= bh) break;
+        for (int c = 0; c < (int)gw; c++) {
+            int px0 = c * cw;
+            if (px0 >= bw) break;
+            int idx = r * (int)gw + c;
+            uint16_t ent = back_buffer[idx];
+            uint8_t ch_code = (uint8_t)(ent & 0xFFu);
+            uint8_t fg = (uint8_t)((ent >> 8) & 0x0Fu);
+            uint8_t bg = (uint8_t)((ent >> 12) & 0x0Fu);
+            if (show_cur && idx == cur_pos) {
+                uint8_t tmp = fg; fg = bg; bg = (tmp == fg) ? 7u : tmp;
+            }
+            const uint8_t *gl = vga_font_get_cached_glyph(ch_code);
+            if (!gl) gl = vga_default_font_get_glyph(ch_code);
+            if (gl && cw == 8 && ch <= 16) {
+                for (int gy = 0; gy < ch && py0 + gy < bh; gy++) {
+                    uint8_t bits = gl[(gy * 16) / ch];
+                    uint8_t *rowp = fb + (size_t)(py0 + gy) * (size_t)bw + (size_t)px0;
+                    for (int gx = 0; gx < 8 && px0 + gx < bw; gx++) {
+                        rowp[gx] = (bits & (0x80u >> gx)) ? fg : bg;
+                    }
+                }
+            } else {
+                wm_buf_draw_char_bg(fb, (uint16_t)bw, (uint16_t)bh, px0, py0, (char)ch_code, fg, bg);
+            }
+        }
+    }
+    wm_invalidate(s_wm_win);
+}
+
+static uint8_t edit_wait_scancode(void) {
+    if (!s_wm_win) {
+        return keyboard_wait_scancode();
+    }
+    wm_event_t wev;
+    for (;;) {
+        if (system_is_interrupted() || !wm_session_active() || !wm_is_window_valid(s_wm_win)) {
+            s_wm_close_req = true;
+            return 0u;
+        }
+        while (wm_poll_event(s_wm_win, &wev)) {
+            if (wev.type == WM_EVENT_CLOSE) {
+                s_wm_close_req = true;
+                return 0u;
+            }
+            if (wev.type == WM_EVENT_FOCUS_OUT) {
+                s_wm_shift = false;
+                s_wm_ctrl = false;
+                continue;
+            }
+            if (wev.type == WM_EVENT_KEY_DOWN || wev.type == WM_EVENT_KEY_UP) {
+                uint8_t sc = (uint8_t)(wev.data & 0xFFu);
+                if (sc == 0xE0u || sc == 0xE1u) continue;
+                bool brk = (wev.type == WM_EVENT_KEY_UP) || ((sc & 0x80u) != 0u);
+                uint8_t mk = sc & 0x7Fu;
+                if (mk == 0x2Au || mk == 0x36u) s_wm_shift = !brk;
+                if (mk == 0x1Du) s_wm_ctrl = !brk;
+                update_hot_key_state(brk ? (uint8_t)(mk | 0x80u) : mk);
+                return brk ? (uint8_t)(mk | 0x80u) : mk;
+            }
+        }
+        ipo_syscall(IPO_SYSCALL_PROCESS_YIELD, 0u, NULL);
+    }
+}
 
 /* Pending normal command state (e.g. 'd' for 'dd', 'g' for 'gg') */
 static char pending_op = '\0';
@@ -698,8 +788,12 @@ static void render_help_screen(void) {
         }
     }
 
-    memcpy((void *)VGA_MEMORY, back_buffer, vga_screen_bytes);
-    vga_hide_cursor();
+    if (s_wm_win) {
+        edit_present_wm(-1, false);
+    } else {
+        memcpy((void *)VGA_MEMORY, back_buffer, vga_screen_bytes);
+        vga_hide_cursor();
+    }
 }
 
 /* Render editor to back_buffer and blit to VGA */
@@ -909,24 +1003,30 @@ static void render(void) {
         }
     }
 
-    /* Fast blit to VGA text buffer */
-    vga_hide_cursor();
-    memcpy((void *)VGA_MEMORY, back_buffer, vga_screen_bytes);
-
-    /* Position hardware cursor */
+    /* Position hardware cursor or WM cursor */
+    int hw_cursor = -1;
     if (mode == MODE_COMMAND) {
-        int hw_cursor = VIEW_ROWS * VGA_WIDTH + 1 + cmd_view_cols;
+        hw_cursor = VIEW_ROWS * VGA_WIDTH + 1 + cmd_view_cols;
         if (hw_cursor >= VGA_WIDTH * VGA_HEIGHT) hw_cursor = VGA_WIDTH * VGA_HEIGHT - 1;
-        vga_set_cursor((uint16_t)hw_cursor);
     } else {
         int cur_screen_col = get_screen_col(lines[cur_line], cur_col);
         int screen_r = cur_line - row_offset;
         int screen_c = text_x + (cur_screen_col - col_offset);
         if (screen_r >= 0 && screen_r < VIEW_ROWS && screen_c >= text_x && screen_c < VGA_WIDTH) {
-            vga_set_cursor((uint16_t)(screen_r * VGA_WIDTH + screen_c));
+            hw_cursor = screen_r * VGA_WIDTH + screen_c;
         }
     }
-    vga_show_cursor();
+    if (s_wm_win) {
+        edit_present_wm(hw_cursor, hw_cursor >= 0);
+    } else {
+        /* Fast blit to VGA text buffer */
+        vga_hide_cursor();
+        memcpy((void *)VGA_MEMORY, back_buffer, vga_screen_bytes);
+        if (hw_cursor >= 0) {
+            vga_set_cursor((uint16_t)hw_cursor);
+        }
+        vga_show_cursor();
+    }
 }
 
 /* Insert mode operations */
@@ -1284,8 +1384,8 @@ int main(int argc, char **argv) {
     uint16_t hw_w = VGA_WIDTH;
     uint16_t hw_h = VGA_HEIGHT;
     if (hw_w == 0 || hw_h == 0) {
-        printf("edit: invalid VGA hardware dimensions\n");
-        return 1;
+        hw_w = 80;
+        hw_h = 25;
     }
     vga_screen_cells = (size_t)hw_w * (size_t)hw_h;
     vga_screen_bytes = vga_screen_cells * sizeof(uint16_t);
@@ -1297,30 +1397,51 @@ int main(int argc, char **argv) {
         return 1;
     }
 
-    /* Save previous screen & cursor position to restore cleanly upon exit */
-    saved_cursor = vga_get_cursor_position();
-    if (vga_is_graphics_mode()) {
-        for (size_t i = 0; i < vga_screen_cells; i++) {
-            saved_screen[i] = 0x0720;
+    if (wm_session_active()) {
+        int sw = 0, sh = 0;
+        wm_get_screen_bounds(&sw, &sh);
+        if ((int)hw_w * 8 + 16 <= sw && (int)hw_h * 16 + 48 <= sh) {
+            s_wm_cw = 8; s_wm_ch = 16;
+        } else {
+            s_wm_cw = 6; s_wm_ch = 8;
         }
-        saved_cursor = VGA_START_CURSOR_POSITION;
-    } else {
-        memcpy(saved_screen, (const void *)VGA_MEMORY, vga_screen_bytes);
-        for (size_t i = 0; i < vga_screen_cells; i++) {
-            uint16_t ent = saved_screen[i];
-            uint8_t ch = (uint8_t)(ent & 0xFF);
-            uint8_t attr = (uint8_t)(ent >> 8);
-            if (ch == VGA_CURSOR_GLYPH_SLOT) {
-                saved_screen[i] = (ent & 0xFF00) | ' ';
-            } else if (ent == 0xFFFF || attr == 0xFF) {
-                saved_screen[i] = 0x0720;
-            }
-        }
+        int ww = (int)hw_w * s_wm_cw;
+        int wh = (int)hw_h * s_wm_ch;
+        wm_window_options_t opt = WM_WINDOW_OPTIONS_DEFAULT;
+        opt.title = has_current_file() ? get_current_file() : "IPO Edit";
+        opt.x = (int16_t)((sw > ww) ? (sw - ww) / 2 : 8);
+        opt.y = (int16_t)((sh > wh + 40) ? (sh - wh - 32) / 2 : 16);
+        opt.w = (uint16_t)ww;
+        opt.h = (uint16_t)wh;
+        opt.bg_color = 0;
+        s_wm_win = wm_create_window(&opt);
     }
 
-    /* Ensure text mode is set (in case previous app was in Mode 13h) */
-    vga_set_mode_text();
-    vga_hide_cursor();
+    if (!s_wm_win) {
+        /* Save previous screen & cursor position to restore cleanly upon exit */
+        saved_cursor = vga_get_cursor_position();
+        if (vga_is_graphics_mode()) {
+            for (size_t i = 0; i < vga_screen_cells; i++) {
+                saved_screen[i] = 0x0720;
+            }
+            saved_cursor = VGA_START_CURSOR_POSITION;
+        } else {
+            memcpy(saved_screen, (const void *)VGA_MEMORY, vga_screen_bytes);
+            for (size_t i = 0; i < vga_screen_cells; i++) {
+                uint16_t ent = saved_screen[i];
+                uint8_t ch = (uint8_t)(ent & 0xFF);
+                uint8_t attr = (uint8_t)(ent >> 8);
+                if (ch == VGA_CURSOR_GLYPH_SLOT) {
+                    saved_screen[i] = (ent & 0xFF00) | ' ';
+                } else if (ent == 0xFFFF || attr == 0xFF) {
+                    saved_screen[i] = 0x0720;
+                }
+            }
+        }
+        /* Ensure text mode is set (in case previous app was in Mode 13h) */
+        vga_set_mode_text();
+        vga_hide_cursor();
+    }
 
     /* Load target file */
     if (has_current_file()) {
@@ -1331,11 +1452,13 @@ int main(int argc, char **argv) {
     }
 
     /* Ensure font and keymap subsystems are in app mode */
-    vga_font_set_app_mode(true);
-    dynamic_keymap_set_app_mode(true);
-    keyboard_set_app_input_mode(true);
-    keyboard_flush_hardware();
-    keyboard_flush_app_queue();
+    if (!s_wm_win) {
+        vga_font_set_app_mode(true);
+        dynamic_keymap_set_app_mode(true);
+        keyboard_set_app_input_mode(true);
+        keyboard_flush_hardware();
+        keyboard_flush_app_queue();
+    }
     bool running = true;
     while (running) {
         if (system_is_interrupted()) {
@@ -1344,21 +1467,21 @@ int main(int argc, char **argv) {
 
         render();
 
-        /* Fetch scancode safely via keyboard driver (prevents mouse packets from leaking into edit) */
-        uint8_t sc = keyboard_wait_scancode();
+        /* Fetch scancode safely via WM window queue (under Slate) or keyboard driver */
+        uint8_t sc = edit_wait_scancode();
 
-        if (system_is_interrupted()) {
+        if (s_wm_close_req || system_is_interrupted()) {
             break;
         }
 
-        update_hot_key_state(sc);
+        if (!s_wm_win) update_hot_key_state(sc);
         bool is_break = (sc & 0x80) != 0;
         if (is_break) {
             continue;
         }
 
         /* F2 key or Ctrl+Space: dedicated language switch */
-        if (sc == 0x3C || (sc == 0x39 && keyboard_is_ctrl_pressed())) {
+        if (sc == 0x3C || (sc == 0x39 && edit_ctrl_pressed())) {
             dynamic_keymap_cycle_next();
             set_status_msg("Layout: %s", dynamic_keymap_get_name());
             status_timer = 0;
@@ -1366,42 +1489,46 @@ int main(int argc, char **argv) {
         }
 
         /* Ctrl+C: Global interrupt and exit */
-        if (keyboard_is_ctrl_pressed() && (sc == 0x2E || sc == 0xAE)) {
-            uint32_t t0 = timer_millis();
-            while (timer_elapsed_ms(t0) < 50u) {
-                while (inb(0x64) & 0x01) {
-                    (void)inb(0x60);
+        if (edit_ctrl_pressed() && (sc == 0x2E || sc == 0xAE)) {
+            if (!s_wm_win) {
+                uint32_t t0 = timer_millis();
+                while (timer_elapsed_ms(t0) < 50u) {
+                    while (inb(0x64) & 0x01) {
+                        (void)inb(0x60);
+                    }
+                    io_wait();
                 }
-                io_wait();
+                keyboard_flush_hardware();
+                keyboard_flush_queue();
+                keyboard_flush_app_queue();
+                keyboard_clear_key_state();
+                system_request_interrupt();
             }
-            keyboard_flush_hardware();
-            keyboard_flush_queue();
-            keyboard_flush_app_queue();
-            keyboard_clear_key_state();
-            system_request_interrupt();
             running = false;
             break;
         }
 
         /* Ctrl+Q: Exit editor cleanly */
-        if (keyboard_is_ctrl_pressed() && (sc == 0x10 || sc == 0x90)) {
-            uint32_t t0 = timer_millis();
-            while (timer_elapsed_ms(t0) < 150u) {
-                while (inb(0x64) & 0x01) {
-                    (void)inb(0x60);
+        if (edit_ctrl_pressed() && (sc == 0x10 || sc == 0x90)) {
+            if (!s_wm_win) {
+                uint32_t t0 = timer_millis();
+                while (timer_elapsed_ms(t0) < 150u) {
+                    while (inb(0x64) & 0x01) {
+                        (void)inb(0x60);
+                    }
+                    io_wait();
                 }
-                io_wait();
+                keyboard_flush_hardware();
+                keyboard_flush_queue();
+                keyboard_flush_app_queue();
+                keyboard_clear_key_state();
             }
-            keyboard_flush_hardware();
-            keyboard_flush_queue();
-            keyboard_flush_app_queue();
-            keyboard_clear_key_state();
             running = false;
             break;
         }
 
         /* Ctrl+S: Quick save file */
-        if (keyboard_is_ctrl_pressed() && (sc == 0x1F || sc == 0x9F)) {
+        if (edit_ctrl_pressed() && (sc == 0x1F || sc == 0x9F)) {
             if (!has_current_file()) {
                 set_status_msg("Error: No file name (use :w <filename>)");
             } else {
@@ -1479,7 +1606,7 @@ int main(int argc, char **argv) {
         /* Mode-specific processing */
         if (mode == MODE_NORMAL) {
             /* Help reference: F1 or '?' */
-            if (sc == 0x3B || (sc == 0x35 && keyboard_is_shift_pressed())) {
+            if (sc == 0x3B || (sc == 0x35 && edit_shift_pressed())) {
                 show_help_screen = true;
                 pending_op = '\0';
                 continue;
@@ -1492,7 +1619,7 @@ int main(int argc, char **argv) {
             } else if (sc == 0x52) { /* 'Insert' key -> Insert mode */
                 mode = MODE_INSERT;
                 pending_op = '\0';
-            } else if (sc == 0x17 && keyboard_is_shift_pressed()) { /* 'I' -> Insert at line start */
+            } else if (sc == 0x17 && edit_shift_pressed()) { /* 'I' -> Insert at line start */
                 cur_col = 0;
                 while (lines[cur_line][cur_col] == ' ') cur_col++;
                 mode = MODE_INSERT;
@@ -1500,7 +1627,7 @@ int main(int argc, char **argv) {
             } else if (sc == 0x17) { /* 'i' key -> Insert mode */
                 mode = MODE_INSERT;
                 pending_op = '\0';
-            } else if (sc == 0x1E && keyboard_is_shift_pressed()) { /* 'A' -> Append at line end */
+            } else if (sc == 0x1E && edit_shift_pressed()) { /* 'A' -> Append at line end */
                 cur_col = (int)strlen(lines[cur_line]);
                 mode = MODE_INSERT;
                 pending_op = '\0';
@@ -1508,7 +1635,7 @@ int main(int argc, char **argv) {
                 cur_col = utf8_next_char_offset(lines[cur_line], cur_col);
                 mode = MODE_INSERT;
                 pending_op = '\0';
-            } else if (sc == 0x18 && !keyboard_is_shift_pressed()) { /* 'o' -> Open line below */
+            } else if (sc == 0x18 && !edit_shift_pressed()) { /* 'o' -> Open line below */
                 save_undo_state();
                 ensure_line_capacity(line_count, 0);
                 for (int i = line_count; i > cur_line + 1; i--) {
@@ -1524,7 +1651,7 @@ int main(int argc, char **argv) {
                 is_modified = true;
                 mode = MODE_INSERT;
                 pending_op = '\0';
-            } else if (sc == 0x18 && keyboard_is_shift_pressed()) { /* 'O' -> Open line above */
+            } else if (sc == 0x18 && edit_shift_pressed()) { /* 'O' -> Open line above */
                 save_undo_state();
                 ensure_line_capacity(line_count, 0);
                 for (int i = line_count; i > cur_line; i--) {
@@ -1549,10 +1676,10 @@ int main(int argc, char **argv) {
                 } else {
                     pending_op = 'd';
                 }
-            } else if (sc == 0x20 && keyboard_is_shift_pressed()) { /* 'D' -> Del to line end */
+            } else if (sc == 0x20 && edit_shift_pressed()) { /* 'D' -> Del to line end */
                 delete_to_line_end();
                 pending_op = '\0';
-            } else if (sc == 0x24 && keyboard_is_shift_pressed()) { /* 'J' -> Join lines */
+            } else if (sc == 0x24 && edit_shift_pressed()) { /* 'J' -> Join lines */
                 join_lines();
                 pending_op = '\0';
             } else if (sc == 0x16) { /* 'u' -> Undo */
@@ -1561,7 +1688,7 @@ int main(int argc, char **argv) {
             } else if (sc == 0x23) { /* 'h' -> Left */
                 cur_col = utf8_prev_char_offset(lines[cur_line], cur_col);
                 pending_op = '\0';
-            } else if (sc == 0x24 && !keyboard_is_shift_pressed()) { /* 'j' -> Down */
+            } else if (sc == 0x24 && !edit_shift_pressed()) { /* 'j' -> Down */
                 if (cur_line < line_count - 1) cur_line++;
                 pending_op = '\0';
             } else if (sc == 0x25) { /* 'k' -> Up */
@@ -1581,11 +1708,11 @@ int main(int argc, char **argv) {
             } else if (sc == 0x0B) { /* '0' -> Line start */
                 cur_col = 0;
                 pending_op = '\0';
-            } else if (sc == 0x05 && keyboard_is_shift_pressed()) { /* '$' -> Line end */
+            } else if (sc == 0x05 && edit_shift_pressed()) { /* '$' -> Line end */
                 int len = (int)strlen(lines[cur_line]);
                 cur_col = len > 0 ? len - 1 : 0;
                 pending_op = '\0';
-            } else if (sc == 0x22 && !keyboard_is_shift_pressed()) { /* 'g' */
+            } else if (sc == 0x22 && !edit_shift_pressed()) { /* 'g' */
                 if (pending_op == 'g') {
                     cur_line = 0;
                     cur_col = 0;
@@ -1593,12 +1720,12 @@ int main(int argc, char **argv) {
                 } else {
                     pending_op = 'g';
                 }
-            } else if (sc == 0x22 && keyboard_is_shift_pressed()) { /* 'G' -> End of file */
+            } else if (sc == 0x22 && edit_shift_pressed()) { /* 'G' -> End of file */
                 cur_line = line_count > 0 ? line_count - 1 : 0;
                 cur_col = 0;
                 pending_op = '\0';
-            } else if ((sc == 0x27 && keyboard_is_shift_pressed()) ||
-                       (sc == 0x07 && keyboard_is_shift_pressed())) { /* ':' -> Command mode */
+            } else if ((sc == 0x27 && edit_shift_pressed()) ||
+                       (sc == 0x07 && edit_shift_pressed())) { /* ':' -> Command mode */
                 mode = MODE_COMMAND;
                 reset_cmd_buf();
                 pending_op = '\0';
@@ -1658,25 +1785,32 @@ int main(int argc, char **argv) {
     }
 
     /* Restore screen & cursor on exit */
-    vga_hide_cursor();
-    for (size_t i = 0; i < vga_screen_cells; i++) {
-        uint16_t ent = saved_screen[i];
-        uint8_t attr = (uint8_t)(ent >> 8);
-        if (ent == 0xFFFF || attr == 0xFF) {
-            saved_screen[i] = 0x0720;
+    if (s_wm_win) {
+        if (wm_is_window_valid(s_wm_win)) {
+            wm_destroy_window(s_wm_win);
         }
+        s_wm_win = NULL;
+    } else {
+        vga_hide_cursor();
+        for (size_t i = 0; i < vga_screen_cells; i++) {
+            uint16_t ent = saved_screen[i];
+            uint8_t attr = (uint8_t)(ent >> 8);
+            if (ent == 0xFFFF || attr == 0xFF) {
+                saved_screen[i] = 0x0720;
+            }
+        }
+        memcpy((void *)VGA_MEMORY, saved_screen, vga_screen_bytes);
+        vga_set_cursor(saved_cursor);
+        vga_font_set_app_mode(false);
+        dynamic_keymap_set_app_mode(false);
+        keyboard_set_app_input_mode(false);
+        keyboard_flush_hardware();
+        keyboard_flush_queue();
+        keyboard_flush_app_queue();
+        keyboard_clear_key_state();
     }
-    memcpy((void *)VGA_MEMORY, saved_screen, vga_screen_bytes);
     if (saved_screen) { kfree(saved_screen); saved_screen = NULL; }
     if (back_buffer) { kfree(back_buffer); back_buffer = NULL; }
-    vga_set_cursor(saved_cursor);
-    vga_font_set_app_mode(false);
-    dynamic_keymap_set_app_mode(false);
-    keyboard_set_app_input_mode(false);
-    keyboard_flush_hardware();
-    keyboard_flush_queue();
-    keyboard_flush_app_queue();
-    keyboard_clear_key_state();
 
     buffer_clear();
     undo_clear();

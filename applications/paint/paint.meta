@@ -1,0 +1,7 @@
+name=ChromaForge
+desc=RGBA+ multi-layer drawing and photo retouching studio
+exec=/applications/paint
+icon=/system/icons/paint.ico
+category=tools
+type=gui
+extensions=.png,.jpg,.jpeg,.bmp,.tga,.webp,.hdr,.qoi,.psd,.ppm

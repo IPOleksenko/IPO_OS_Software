@@ -5,7 +5,7 @@
 .PHONY: applications clean-applications
 
 APPS_SRCS_RAW    := $(shell find $(APPS_DIR) -maxdepth 2 -name "*.c" -type f)
-GENERIC_APP_SRCS := $(filter-out $(APPS_DIR)/tcc/% $(APPS_DIR)/lua/% $(APPS_DIR)/micropython/% $(APPS_DIR)/nasm/% $(APPS_DIR)/doom/% $(APPS_DIR)/wolf3d/% $(APPS_DIR)/quake/% $(APPS_DIR)/git/% $(APPS_DIR)/pacman/% $(APPS_DIR)/donkey_kong/% $(APPS_DIR)/pokered/% $(APPS_DIR)/tetris/% $(APPS_DIR)/mario/% $(APPS_DIR)/zelda/% $(APPS_DIR)/invaders/% $(APPS_DIR)/spacewar/% $(APPS_DIR)/binfmt/% $(APPS_DIR)/elf_loader/% $(APPS_DIR)/elf64_loader/% $(APPS_DIR)/SENSE-The-Game/% $(APPS_DIR)/ashen_realms/%, $(APPS_SRCS_RAW))
+GENERIC_APP_SRCS := $(filter-out $(APPS_DIR)/common/% $(APPS_DIR)/tcc/% $(APPS_DIR)/lua/% $(APPS_DIR)/micropython/% $(APPS_DIR)/nasm/% $(APPS_DIR)/doom/% $(APPS_DIR)/wolf3d/% $(APPS_DIR)/quake/% $(APPS_DIR)/git/% $(APPS_DIR)/pacman/% $(APPS_DIR)/donkey_kong/% $(APPS_DIR)/pokered/% $(APPS_DIR)/tetris/% $(APPS_DIR)/mario/% $(APPS_DIR)/zelda/% $(APPS_DIR)/invaders/% $(APPS_DIR)/spacewar/% $(APPS_DIR)/pong/% $(APPS_DIR)/snake/% $(APPS_DIR)/minesweeper/% $(APPS_DIR)/maze/% $(APPS_DIR)/paint/% $(APPS_DIR)/player/% $(APPS_DIR)/videoedit/% $(APPS_DIR)/audioedit/% $(APPS_DIR)/binfmt/% $(APPS_DIR)/elf_loader/% $(APPS_DIR)/elf64_loader/% $(APPS_DIR)/SENSE-The-Game/% $(APPS_DIR)/ashen_realms/%, $(APPS_SRCS_RAW))
 include $(APPS_DIR)/ashen_realms/ashen.mk
 SENSE_PORT_DIR   := $(APPS_DIR)/SENSE-The-Game
 SENSE_UPSTREAM   := $(THIRD_PARTY_DIR)/SENSE-The-Game/app/src/main
@@ -26,6 +26,14 @@ APPS_BINS        := $(patsubst $(APPS_DIR)/%.c, $(APPS_BUILD)/%.bin, $(GENERIC_A
                     $(APPS_BUILD)/zelda/zelda.bin \
                     $(APPS_BUILD)/invaders/invaders.bin \
                     $(APPS_BUILD)/spacewar/spacewar.bin \
+                    $(APPS_BUILD)/pong/pong.bin \
+                    $(APPS_BUILD)/snake/snake.bin \
+                    $(APPS_BUILD)/minesweeper/minesweeper.bin \
+                    $(APPS_BUILD)/maze/maze.bin \
+                    $(APPS_BUILD)/paint/paint.bin \
+                    $(APPS_BUILD)/player/player.bin \
+                    $(APPS_BUILD)/videoedit/videoedit.bin \
+                    $(APPS_BUILD)/audioedit/audioedit.bin \
                     $(APPS_BUILD)/tcc/tcc.bin \
                     $(APPS_BUILD)/doom/doom.bin \
                     $(APPS_BUILD)/wolf3d/wolf3d.bin \
@@ -49,7 +57,7 @@ FF_RUNTIME_STAMP := $(APPS_BUILD)/firefox/firefox_runtime.stamp
 
 applications: lib $(APPS_BINS) $(FF_RUNTIME_STAMP)
 
-.PHONY: git git-force pacman pacman-force donkey_kong donkey_kong-force pokered pokered-force tetris tetris-force mario mario-force zelda zelda-force invaders invaders-force spacewar spacewar-force wolf3d wolf3d-force quake quake-force
+.PHONY: git git-force pacman pacman-force donkey_kong donkey_kong-force pokered pokered-force tetris tetris-force mario mario-force zelda zelda-force invaders invaders-force spacewar spacewar-force pong pong-force snake snake-force minesweeper minesweeper-force maze maze-force paint player videoedit audioedit wolf3d wolf3d-force quake quake-force
 
 ifneq ($(wildcard $(FF_TC_CC)),)
 $(FF_WAYLAND_SO): $(FF_WAYLAND_DIR)/ipo_wayland.c $(FF_WAYLAND_DIR)/xdg-shell-protocol.c $(FF_WAYLAND_DIR)/ipo_xkb_us.h $(FF_WAYLAND_DIR)/xdg-shell-server-protocol.h
@@ -108,6 +116,141 @@ spacewar-force:
 
 $(APPS_BUILD)/spacewar/spacewar.bin: spacewar-force $(USER_CRT0) $(USER_LIBC_A) $(USER_LIBM_A) $(APP_LIB_A)
 	$(MAKE) -C $(APPS_DIR)/spacewar spacewar
+
+pong: lib $(APPS_BUILD)/pong/pong.bin
+
+pong-force:
+
+$(APPS_BUILD)/pong/pong.bin: pong-force $(USER_CRT0) $(USER_LIBC_A) $(USER_LIBM_A) $(USER_LIBCXX_A) $(APP_LIB_A)
+	$(MAKE) -C $(APPS_DIR)/pong pong
+
+snake: lib $(APPS_BUILD)/snake/snake.bin
+
+snake-force:
+
+$(APPS_BUILD)/snake/snake.bin: snake-force $(USER_CRT0) $(USER_LIBC_A) $(USER_LIBM_A) $(APP_LIB_A)
+	$(MAKE) -C $(APPS_DIR)/snake snake
+
+minesweeper: lib $(APPS_BUILD)/minesweeper/minesweeper.bin
+
+minesweeper-force:
+
+$(APPS_BUILD)/minesweeper/minesweeper.bin: minesweeper-force $(USER_CRT0) $(USER_LIBC_A) $(USER_LIBM_A) $(APP_LIB_A)
+	$(MAKE) -C $(APPS_DIR)/minesweeper minesweeper
+
+maze: lib $(APPS_BUILD)/maze/maze.bin
+
+maze-force:
+
+$(APPS_BUILD)/maze/maze.bin: maze-force $(USER_CRT0) $(USER_LIBC_A) $(USER_LIBM_A) $(APP_LIB_A)
+	$(MAKE) -C $(APPS_DIR)/maze maze
+
+# ------------------------------------------------------------------------------
+# IPO_OS Creative & Media Studio Suite (paint, player, videoedit, audioedit)
+# ------------------------------------------------------------------------------
+MEDIA_CFLAGS := $(APPS_CFLAGS) -std=gnu11 -MMD -MP \
+	-I$(APPS_DIR)/common \
+	-I$(THIRD_PARTY_DIR)/plutovg/source \
+	-I$(THIRD_PARTY_DIR)/northstar_media \
+	-iquote $(THIRD_PARTY_DIR)/wuffs
+
+MEDIA_COMMON_OBJS := $(APPS_BUILD)/common/ipo_app_ui.o \
+                     $(APPS_BUILD)/common/ipo_media_img.o \
+                     $(APPS_BUILD)/common/ipo_media_av.o \
+                     $(APPS_BUILD)/common/wuffs-v0.4.o \
+                     $(APPS_BUILD)/common/image_wuffs.o \
+                     $(APPS_BUILD)/common/mp4.o \
+                     $(APPS_BUILD)/common/aac.o
+
+-include $(MEDIA_COMMON_OBJS:.o=.d)
+
+$(APPS_BUILD)/common/ipo_app_ui.o: $(APPS_DIR)/common/ipo_app_ui.c $(APPS_DIR)/common/ipo_app_ui.h
+	@mkdir -p $(dir $@)
+	$(CC) -c $< -o $@ $(MEDIA_CFLAGS) -Wall -Wextra
+
+$(APPS_BUILD)/common/ipo_media_img.o: $(APPS_DIR)/common/ipo_media_img.c $(APPS_DIR)/common/ipo_media.h
+	@mkdir -p $(dir $@)
+	$(CC) -c $< -o $@ $(MEDIA_CFLAGS) -Wno-unused-function -Wno-unused-parameter
+
+$(APPS_BUILD)/common/ipo_media_av.o: $(APPS_DIR)/common/ipo_media_av.c $(APPS_DIR)/common/ipo_media.h
+	@mkdir -p $(dir $@)
+	$(CC) -c $< -o $@ $(MEDIA_CFLAGS) -Wall -Wextra -Wno-unused-parameter
+
+$(APPS_BUILD)/common/wuffs-v0.4.o: $(THIRD_PARTY_DIR)/wuffs/wuffs-v0.4.c
+	@mkdir -p $(dir $@)
+	$(CC) -c $< -o $@ $(APPS_CFLAGS) -std=gnu11 -DWUFFS_IMPLEMENTATION -Wno-unused-function -Wno-unused-parameter
+
+$(APPS_BUILD)/common/image_wuffs.o: $(THIRD_PARTY_DIR)/northstar_media/image_wuffs.c $(THIRD_PARTY_DIR)/northstar_media/glib.h
+	@mkdir -p $(dir $@)
+	$(CC) -c $< -o $@ $(MEDIA_CFLAGS) -Wno-unused-function
+
+$(APPS_BUILD)/common/mp4.o: $(THIRD_PARTY_DIR)/northstar_media/mp4.c $(THIRD_PARTY_DIR)/northstar_media/glib.h
+	@mkdir -p $(dir $@)
+	$(CC) -c $< -o $@ $(MEDIA_CFLAGS) -Wno-unused-function -Wno-sign-compare
+
+$(APPS_BUILD)/common/aac.o: $(THIRD_PARTY_DIR)/northstar_media/audio/aac.c $(THIRD_PARTY_DIR)/northstar_media/glib.h
+	@mkdir -p $(dir $@)
+	$(CC) -c $< -o $@ $(MEDIA_CFLAGS) -Wno-unused-function -Wno-sign-compare
+
+$(APPS_BUILD)/paint/paint.o: $(APPS_DIR)/paint/paint.c $(APPS_DIR)/common/ipo_app_ui.h $(APPS_DIR)/common/ipo_media.h
+	@mkdir -p $(dir $@)
+	$(CC) -c $< -o $@ $(MEDIA_CFLAGS) -Wall -Wextra
+
+$(APPS_BUILD)/player/player.o: $(APPS_DIR)/player/player.c $(APPS_DIR)/common/ipo_app_ui.h $(APPS_DIR)/common/ipo_media.h
+	@mkdir -p $(dir $@)
+	$(CC) -c $< -o $@ $(MEDIA_CFLAGS) -Wall -Wextra
+
+$(APPS_BUILD)/videoedit/videoedit.o: $(APPS_DIR)/videoedit/videoedit.c $(APPS_DIR)/common/ipo_app_ui.h $(APPS_DIR)/common/ipo_media.h
+	@mkdir -p $(dir $@)
+	$(CC) -c $< -o $@ $(MEDIA_CFLAGS) -Wall -Wextra
+
+$(APPS_BUILD)/audioedit/audioedit.o: $(APPS_DIR)/audioedit/audioedit.c $(APPS_DIR)/audioedit/aedit_midi.h $(APPS_DIR)/common/ipo_app_ui.h $(APPS_DIR)/common/ipo_media.h
+	@mkdir -p $(dir $@)
+	$(CC) -c $< -o $@ $(MEDIA_CFLAGS) -Wall -Wextra
+
+$(APPS_BUILD)/audioedit/aedit_midi.o: $(APPS_DIR)/audioedit/aedit_midi.c $(APPS_DIR)/audioedit/aedit_midi.h $(APPS_DIR)/common/ipo_media.h include/ipo/midi.h
+	@mkdir -p $(dir $@)
+	$(CC) -c $< -o $@ $(MEDIA_CFLAGS) -Wall -Wextra
+
+define LINK_MEDIA_APP
+	@mkdir -p $(dir $@)
+	@echo "[applications] Linking studio app: $< → $@"
+	@$(CC) $(APPS_CFLAGS) -no-pie -Wl,-T,$(APPS_DIR)/app.ld -Wl,-q \
+		$(APP_ENTRY_OBJ) $< $(MEDIA_COMMON_OBJS) \
+		-Wl,--allow-multiple-definition \
+		-Wl,--start-group $(USER_LIBC_A) $(USER_LIBM_A) $(APP_LIB_A) -lgcc -Wl,--end-group -o $@.elf -nostdlib -nostartfiles 2>&1 | grep -v "PIE\|relocation" || true
+	@test -f $@.elf
+	@cp $@.elf $@
+	@rm -f $@.elf
+	@SIZE=$$(stat -c%s "$@" 2>/dev/null || stat -f%z "$@" 2>/dev/null); \
+	echo "[applications] ✓ Created: $@ ($$SIZE bytes)"
+endef
+
+paint: lib $(APPS_BUILD)/paint/paint.bin
+$(APPS_BUILD)/paint/paint.bin: $(APPS_BUILD)/paint/paint.o $(MEDIA_COMMON_OBJS) $(APP_ENTRY_OBJ) $(APP_LIB_A) $(USER_LIBC_A) $(USER_LIBM_A)
+	$(LINK_MEDIA_APP)
+
+player: lib $(APPS_BUILD)/player/player.bin
+$(APPS_BUILD)/player/player.bin: $(APPS_BUILD)/player/player.o $(MEDIA_COMMON_OBJS) $(APP_ENTRY_OBJ) $(APP_LIB_A) $(USER_LIBC_A) $(USER_LIBM_A)
+	$(LINK_MEDIA_APP)
+
+videoedit: lib $(APPS_BUILD)/videoedit/videoedit.bin
+$(APPS_BUILD)/videoedit/videoedit.bin: $(APPS_BUILD)/videoedit/videoedit.o $(MEDIA_COMMON_OBJS) $(APP_ENTRY_OBJ) $(APP_LIB_A) $(USER_LIBC_A) $(USER_LIBM_A)
+	$(LINK_MEDIA_APP)
+
+audioedit: lib $(APPS_BUILD)/audioedit/audioedit.bin
+$(APPS_BUILD)/audioedit/audioedit.bin: $(APPS_BUILD)/audioedit/audioedit.o $(APPS_BUILD)/audioedit/aedit_midi.o $(MEDIA_COMMON_OBJS) $(APP_ENTRY_OBJ) $(APP_LIB_A) $(USER_LIBC_A) $(USER_LIBM_A)
+	@mkdir -p $(dir $@)
+	@echo "[applications] Linking studio app: audioedit → $@"
+	@$(CC) $(APPS_CFLAGS) -no-pie -Wl,-T,$(APPS_DIR)/app.ld -Wl,-q \
+		$(APP_ENTRY_OBJ) $(APPS_BUILD)/audioedit/audioedit.o $(APPS_BUILD)/audioedit/aedit_midi.o $(MEDIA_COMMON_OBJS) \
+		-Wl,--allow-multiple-definition \
+		-Wl,--start-group $(USER_LIBC_A) $(USER_LIBM_A) $(APP_LIB_A) -lgcc -Wl,--end-group -o $@.elf -nostdlib -nostartfiles 2>&1 | grep -v "PIE\|relocation" || true
+	@test -f $@.elf
+	@cp $@.elf $@
+	@rm -f $@.elf
+	@SIZE=$$(stat -c%s "$@" 2>/dev/null || stat -f%z "$@" 2>/dev/null); \
+	echo "[applications] ✓ Created: $@ ($$SIZE bytes)"
 
 donkey_kong: lib $(APPS_BUILD)/donkey_kong/donkey_kong.bin
 
@@ -244,7 +387,7 @@ DOOM_SRCS := \
 
 DOOM_OBJS := $(patsubst $(DOOM_DIR)/%.c, $(APPS_BUILD)/doom/%.o, $(DOOM_SRCS))
 
-DOOM_CFLAGS := -m32 -O2 \
+DOOM_CFLAGS := -m32 -march=i486 -mtune=generic -mno-sse -mno-mmx -O2 -fno-strict-aliasing \
 	-std=gnu89 \
 	-ffreestanding \
 	-fno-pic -fno-pie \

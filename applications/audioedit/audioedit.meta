@@ -1,0 +1,7 @@
+name=WaveCraft
+desc=Waveform audio studio with normalization, 3-band EQ and effects
+exec=/applications/audioedit
+icon=/system/icons/audioedit.ico
+category=tools
+type=gui
+extensions=.wav,.aiff,.au,.aac,.m4a

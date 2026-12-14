@@ -18,9 +18,6 @@
 [submodule "third_party/Tetris-game"]
 	path = third_party/Tetris-game
 	url = https://github.com/NicolasSerranoGarcia/Tetris-game.git
-[submodule "third_party/gi_zeppieri_donkey_kong"]
-	path = third_party/gi_zeppieri_donkey_kong
-	url = https://github.com/gi-zeppieri/donkey_kong
 [submodule "third_party/uMario_Jakowski"]
 	path = third_party/uMario_Jakowski
 	url = https://github.com/jakowskidev/uMario_Jakowski

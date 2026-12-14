@@ -1,9 +1,5 @@
 #!/usr/bin/env python3
-"""Stage Donkey Kong arcade assets under IPO_OS_Software/data/donkey_kong/assets/.
-
-Sprites are sourced directly (via relative repository paths) from
-third_party/gi_zeppieri_donkey_kong/assets/sprites/.
-"""
+"""Stage Donkey Kong arcade assets under IPO_OS_Software/data/donkey_kong/assets/."""
 
 import math
 import shutil
@@ -12,7 +8,6 @@ import wave
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
-SRC_SPRITES = REPO_ROOT / "third_party" / "gi_zeppieri_donkey_kong" / "assets" / "sprites"
 OUT_DIR = REPO_ROOT / "data" / "donkey_kong" / "assets"
 
 
@@ -20,10 +15,9 @@ def stage_sprites():
     dst_dir = OUT_DIR / "sprites"
     dst_dir.mkdir(parents=True, exist_ok=True)
     for name in ("jump_man.png", "world.png", "kong.png", "title.png"):
-        src = SRC_SPRITES / name
-        if not src.exists():
-            raise FileNotFoundError(f"Missing upstream sprite sheet: {src}")
-        shutil.copyfile(src, dst_dir / name)
+        dst = dst_dir / name
+        if not dst.is_file():
+            raise FileNotFoundError(f"Missing committed Donkey Kong sprite sheet: {dst}")
 
 
 def make_wav(path: Path, freq_a: float, freq_b: float, dur_s: float):
@@ -106,7 +100,7 @@ def main():
         "NAME4 = ---\nSCORE4 = 0\n",
         encoding="utf-8",
     )
-    print(f"Generated Donkey Kong assets from gi_zeppieri/donkey_kong sprites under {OUT_DIR}")
+    print(f"Verified sprites and generated Donkey Kong assets under {OUT_DIR}")
 
 
 if __name__ == "__main__":

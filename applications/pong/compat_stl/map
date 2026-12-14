@@ -1,0 +1,57 @@
+#pragma once
+#include "../../SENSE-The-Game/compat_stl/map"
+#include <vector>
+
+namespace std {
+
+template <class Key, class Value>
+class multimap {
+public:
+    using key_type = Key;
+    using mapped_type = Value;
+    using value_type = pair<Key, Value>;
+    using vec_type = vector<value_type>;
+    using iterator = typename vec_type::iterator;
+    using const_iterator = typename vec_type::const_iterator;
+
+private:
+    vec_type m_items;
+
+public:
+    multimap() = default;
+
+    iterator insert(const value_type& v) {
+        size_t pos = 0;
+        while (pos < m_items.size() && !(v.first < m_items[pos].first)) {
+            ++pos;
+        }
+        m_items.push_back(v);
+        for (size_t i = m_items.size() - 1; i > pos; --i) {
+            m_items[i] = move(m_items[i - 1]);
+        }
+        m_items[pos] = v;
+        return m_items.begin() + pos;
+    }
+
+    pair<iterator, iterator> equal_range(const Key& k) {
+        size_t lo = 0;
+        while (lo < m_items.size() && m_items[lo].first < k) {
+            ++lo;
+        }
+        size_t hi = lo;
+        while (hi < m_items.size() && !(k < m_items[hi].first)) {
+            ++hi;
+        }
+        return pair<iterator, iterator>(m_items.begin() + lo, m_items.begin() + hi);
+    }
+
+    void clear() noexcept { m_items.clear(); }
+    size_t size() const noexcept { return m_items.size(); }
+    bool empty() const noexcept { return m_items.empty(); }
+    iterator begin() noexcept { return m_items.begin(); }
+    iterator end() noexcept { return m_items.end(); }
+    const_iterator begin() const noexcept { return m_items.begin(); }
+    const_iterator end() const noexcept { return m_items.end(); }
+};
+
+} // namespace std

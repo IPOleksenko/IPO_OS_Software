@@ -1,0 +1,34 @@
+#pragma once
+#include <vector>
+
+namespace std {
+
+template <class T>
+class set {
+    vector<T> m_items;
+public:
+    using iterator = typename vector<T>::iterator;
+    using const_iterator = typename vector<T>::const_iterator;
+
+    void insert(const T& v) {
+        for (size_t i = 0; i < m_items.size(); ++i) {
+            if (!(m_items[i] < v) && !(v < m_items[i])) return;
+        }
+        m_items.push_back(v);
+    }
+    size_t count(const T& v) const {
+        for (size_t i = 0; i < m_items.size(); ++i) {
+            if (!(m_items[i] < v) && !(v < m_items[i])) return 1;
+        }
+        return 0;
+    }
+    bool empty() const noexcept { return m_items.empty(); }
+    size_t size() const noexcept { return m_items.size(); }
+    void clear() noexcept { m_items.clear(); }
+    iterator begin() noexcept { return m_items.begin(); }
+    iterator end() noexcept { return m_items.end(); }
+    const_iterator begin() const noexcept { return m_items.begin(); }
+    const_iterator end() const noexcept { return m_items.end(); }
+};
+
+} // namespace std

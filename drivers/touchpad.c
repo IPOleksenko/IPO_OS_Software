@@ -1,5 +1,10 @@
 #include "kmd_api.h"
 #include "virtio_input.h"
+#include "../include/slate_settings.h"
+
+extern int snprintf(char *str, size_t size, const char *fmt, ...);
+extern int ipo_ext_call(const char *name, uint32_t op, uintptr_t a0, uintptr_t a1,
+                        uintptr_t a2, uintptr_t a3);
 
 /* Loadable IPO_OS Touchpad Driver (.kmd)
  * Supports:
@@ -31,6 +36,9 @@ static uint8_t s_syn_idx = 0u;
 
 /* Timed synthetic release / multi-finger hold deadline (0 = none) */
 static uint32_t s_auto_up_deadline = 0u;
+static uint32_t s_tp_de_tab_id = 0u;
+static bool     s_tp_tap_enabled = true;
+static int32_t  s_tp_sensitivity = 100;
 
 typedef struct {
     uint16_t type;
@@ -256,7 +264,7 @@ static void tp_process_synaptics_byte(uint8_t b) {
     int32_t xn = (x <= 1472) ? 0 : ((x >= 5472) ? 10000 : ((x - 1472) * 10000) / 4000);
     int32_t yn = (y <= 1408) ? 10000 : ((y >= 4448) ? 0 : (10000 - ((y - 1408) * 10000) / 3040));
 
-    if (z < 12) {
+    if (z < 12 || !s_tp_tap_enabled) {
         if (s_slots && s_slots_cap > 0 && s_slots[0].active) tp_emit_finger_up(0);
         if (s_slots && s_slots_cap > 1 && s_slots[1].active) tp_emit_finger_up(1);
     } else {
@@ -269,7 +277,85 @@ static void tp_process_synaptics_byte(uint8_t b) {
     }
 }
 
+static int tp_de_on_change(const char *key, int32_t int_val, const char *str_val, void *ctx) {
+    (void)str_val; (void)ctx;
+    if (strcmp(key, "tap_click") == 0) {
+        s_tp_tap_enabled = (int_val != 0);
+        return 0;
+    }
+    if (strcmp(key, "sens") == 0) {
+        s_tp_sensitivity = int_val;
+        return 0;
+    }
+    if (strcmp(key, "reset_tp") == 0) {
+        for (int i = 0; i < s_slots_cap; i++) tp_emit_finger_up(i);
+        s_auto_up_deadline = 0u;
+        return 0;
+    }
+    return -1;
+}
+
+static int tp_de_on_refresh(const char *key, int32_t *out_int, char *out_str, uint32_t str_cap, void *ctx) {
+    (void)ctx; (void)out_int;
+    if (strcmp(key, "hw_status") == 0 && out_str && str_cap > 0u) {
+        snprintf(out_str, str_cap, "VirtIO:%d Synaptics:%d Fingers:%u",
+                 s_vio_tp.active ? 1 : 0, s_synaptics_ok ? 1 : 0, tp_active_count());
+        return 0;
+    }
+    return -1;
+}
+
+static void tp_try_register_de_settings(void) {
+    if (s_tp_de_tab_id != 0u) return;
+    if (ipo_ext_call(SLATE_SETTINGS_EXT_NAME, SLATE_SET_OP_PING, 0u, 0u, 0u, 0u) <= 0) return;
+
+    slate_settings_tab_t tab;
+    memset(&tab, 0, sizeof(tab));
+    tab.magic = SLATE_SETTINGS_ABI_MAGIC;
+    tab.version = SLATE_SETTINGS_ABI_VERSION;
+    tab.struct_size = sizeof(tab);
+    strncpy(tab.tab_id, "drv.touchpad", sizeof(tab.tab_id) - 1u);
+    strncpy(tab.title, "Touchpad", sizeof(tab.title) - 1u);
+    strncpy(tab.subtitle, "Touchpad Driver (touchpad.kmd)", sizeof(tab.subtitle) - 1u);
+    tab.on_change = tp_de_on_change;
+    tab.on_refresh = tp_de_on_refresh;
+
+    int tid = ipo_ext_call(SLATE_SETTINGS_EXT_NAME, SLATE_SET_OP_REGISTER_TAB,
+                           (uintptr_t)&tab, 0u, 0u, 0u);
+    if (tid <= 0) return;
+    s_tp_de_tab_id = (uint32_t)tid;
+
+    slate_settings_item_t it;
+    memset(&it, 0, sizeof(it));
+    it.type = SLATE_SET_BOOL;
+    strncpy(it.key, "tap_click", sizeof(it.key) - 1u);
+    strncpy(it.label, "Tap-to-Click & Touchpad Input", sizeof(it.label) - 1u);
+    it.int_val = s_tp_tap_enabled ? 1 : 0;
+    (void)ipo_ext_call(SLATE_SETTINGS_EXT_NAME, SLATE_SET_OP_ADD_ITEM, s_tp_de_tab_id, (uintptr_t)&it, 0u, 0u);
+
+    memset(&it, 0, sizeof(it));
+    it.type = SLATE_SET_INT;
+    strncpy(it.key, "sens", sizeof(it.key) - 1u);
+    strncpy(it.label, "Pointer Sensitivity (%)", sizeof(it.label) - 1u);
+    it.int_val = s_tp_sensitivity; it.min_val = 50; it.max_val = 200; it.step = 25;
+    (void)ipo_ext_call(SLATE_SETTINGS_EXT_NAME, SLATE_SET_OP_ADD_ITEM, s_tp_de_tab_id, (uintptr_t)&it, 0u, 0u);
+
+    memset(&it, 0, sizeof(it));
+    it.type = SLATE_SET_INFO;
+    strncpy(it.key, "hw_status", sizeof(it.key) - 1u);
+    strncpy(it.label, "Device Status", sizeof(it.label) - 1u);
+    (void)ipo_ext_call(SLATE_SETTINGS_EXT_NAME, SLATE_SET_OP_ADD_ITEM, s_tp_de_tab_id, (uintptr_t)&it, 0u, 0u);
+
+    memset(&it, 0, sizeof(it));
+    it.type = SLATE_SET_BUTTON;
+    strncpy(it.key, "reset_tp", sizeof(it.key) - 1u);
+    strncpy(it.label, "Reset Touchpad Counters", sizeof(it.label) - 1u);
+    strncpy(it.str_val, "Reset", sizeof(it.str_val) - 1u);
+    (void)ipo_ext_call(SLATE_SETTINGS_EXT_NAME, SLATE_SET_OP_ADD_ITEM, s_tp_de_tab_id, (uintptr_t)&it, 0u, 0u);
+}
+
 static void tp_poll_task(void) {
+    tp_try_register_de_settings();
     keyboard_poll();
     if (s_vio_tp.active) {
         vio_poll_events(&s_vio_tp, tp_vio_cb, NULL);
@@ -414,6 +500,11 @@ int kmd_main_init(void) {
 
 int kmd_main_cleanup(void) {
     async_stop_task("touchpad_poll");
+    if (s_tp_de_tab_id != 0u) {
+        (void)ipo_ext_call(SLATE_SETTINGS_EXT_NAME, SLATE_SET_OP_UNREGISTER,
+                           s_tp_de_tab_id, 0u, 0u, 0u);
+        s_tp_de_tab_id = 0u;
+    }
     driver_unregister("touchpad");
     if (s_ps2_hook != 0u) {
         ipo_ps2_hook_unregister(s_ps2_hook, 0u);

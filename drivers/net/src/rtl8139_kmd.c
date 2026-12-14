@@ -4,6 +4,7 @@
 #include <net/ethernet.h>
 #include <net/net.h>
 #include <net/ipv6.h>
+#include <net/dhcp.h>
 #include <net/net_lock.h>
 #include <net/net_state.h>
 #include <net/dns.h>
@@ -17,6 +18,7 @@
 #include <syscall.h>
 #include <string.h>
 #include <stdio.h>
+#include <slate_settings.h>
 
 typedef uint32_t (*ipo_syscall_handler_t)(uint32_t, uint32_t, uint32_t *);
 extern void ipo_register_syscall(uint32_t num, ipo_syscall_handler_t handler);
@@ -40,6 +42,7 @@ extern bool ipo_syscall_user_str_ok(const char *s);
 uint32_t g_rtl8139_chan_id = 0u;
 static uint32_t s_rtl8139_ext_id = 0u;
 static uint32_t s_ipv6_ext_id = 0u;
+static uint32_t s_net_de_tab_id = 0u;
 static driver_t s_rtl8139_drv;
 
 static size_t sockaddr_min_len(const struct sockaddr *sa, socklen_t len) {
@@ -685,7 +688,99 @@ static int ipv6_ext_invoke(uint32_t op, uintptr_t a0, uintptr_t a1,
  * Driver Hook: Tick Polling & Dynamic Shell Command (`ifconfig`)
  * ============================================================================ */
 
+static int net_de_on_change(const char *key, int32_t int_val, const char *str_val, void *ctx) {
+    (void)int_val; (void)str_val; (void)ctx;
+    if (strcmp(key, "dhcp_req") == 0) {
+        net_lock_acquire();
+        net_if_t *nif = net_get_interface();
+        if (nif) {
+            (void)dhcp_request_lease(1500u);
+            net_poll();
+        }
+        net_lock_release();
+        return 0;
+    }
+    return -1;
+}
+
+static int net_de_on_refresh(const char *key, int32_t *out_int, char *out_str, uint32_t str_cap, void *ctx) {
+    (void)ctx; (void)out_int;
+    if (strcmp(key, "nic_status") == 0 && out_str && str_cap > 0u) {
+        snprintf(out_str, str_cap, "NIC:%s Link:%s",
+                 rtl8139_is_present() ? nic_get_driver_name() : "loopback",
+                 rtl_chan_link_up(NULL) ? "UP" : "DOWN");
+        return 0;
+    }
+    if (strcmp(key, "ip4_addr") == 0 && out_str && str_cap > 0u) {
+        net_if_t *nif = net_get_interface();
+        if (nif) {
+            uint32_t ip = nif->ip;
+            snprintf(out_str, str_cap, "%u.%u.%u.%u",
+                     (unsigned)((ip >> 24) & 0xFFu), (unsigned)((ip >> 16) & 0xFFu),
+                     (unsigned)((ip >> 8) & 0xFFu), (unsigned)(ip & 0xFFu));
+        } else {
+            strncpy(out_str, "None", str_cap - 1u);
+            out_str[str_cap - 1u] = '\0';
+        }
+        return 0;
+    }
+    if (strcmp(key, "ip6_status") == 0 && out_str && str_cap > 0u) {
+        net_if6_t *if6 = net_get_interface6();
+        snprintf(out_str, str_cap, "%s", if6 ? "IPv6 Active" : "Disabled");
+        return 0;
+    }
+    return -1;
+}
+
+static void net_try_register_de_settings(void) {
+    if (s_net_de_tab_id != 0u) return;
+    if (ipo_ext_call(SLATE_SETTINGS_EXT_NAME, SLATE_SET_OP_PING, 0u, 0u, 0u, 0u) <= 0) return;
+
+    slate_settings_tab_t tab;
+    memset(&tab, 0, sizeof(tab));
+    tab.magic = SLATE_SETTINGS_ABI_MAGIC;
+    tab.version = SLATE_SETTINGS_ABI_VERSION;
+    tab.struct_size = sizeof(tab);
+    strncpy(tab.tab_id, "drv.network", sizeof(tab.tab_id) - 1u);
+    strncpy(tab.title, "Network (NIC)", sizeof(tab.title) - 1u);
+    strncpy(tab.subtitle, "IPv4/IPv6 Dual-Stack Driver (rtl8139.kmd)", sizeof(tab.subtitle) - 1u);
+    tab.on_change = net_de_on_change;
+    tab.on_refresh = net_de_on_refresh;
+
+    int tid = ipo_ext_call(SLATE_SETTINGS_EXT_NAME, SLATE_SET_OP_REGISTER_TAB,
+                           (uintptr_t)&tab, 0u, 0u, 0u);
+    if (tid <= 0) return;
+    s_net_de_tab_id = (uint32_t)tid;
+
+    slate_settings_item_t it;
+    memset(&it, 0, sizeof(it));
+    it.type = SLATE_SET_INFO;
+    strncpy(it.key, "nic_status", sizeof(it.key) - 1u);
+    strncpy(it.label, "Adapter & Link", sizeof(it.label) - 1u);
+    (void)ipo_ext_call(SLATE_SETTINGS_EXT_NAME, SLATE_SET_OP_ADD_ITEM, s_net_de_tab_id, (uintptr_t)&it, 0u, 0u);
+
+    memset(&it, 0, sizeof(it));
+    it.type = SLATE_SET_INFO;
+    strncpy(it.key, "ip4_addr", sizeof(it.key) - 1u);
+    strncpy(it.label, "IPv4 Address", sizeof(it.label) - 1u);
+    (void)ipo_ext_call(SLATE_SETTINGS_EXT_NAME, SLATE_SET_OP_ADD_ITEM, s_net_de_tab_id, (uintptr_t)&it, 0u, 0u);
+
+    memset(&it, 0, sizeof(it));
+    it.type = SLATE_SET_INFO;
+    strncpy(it.key, "ip6_status", sizeof(it.key) - 1u);
+    strncpy(it.label, "IPv6 Status", sizeof(it.label) - 1u);
+    (void)ipo_ext_call(SLATE_SETTINGS_EXT_NAME, SLATE_SET_OP_ADD_ITEM, s_net_de_tab_id, (uintptr_t)&it, 0u, 0u);
+
+    memset(&it, 0, sizeof(it));
+    it.type = SLATE_SET_BUTTON;
+    strncpy(it.key, "dhcp_req", sizeof(it.key) - 1u);
+    strncpy(it.label, "Renew IP (DHCP)", sizeof(it.label) - 1u);
+    strncpy(it.str_val, "DHCP Discover", sizeof(it.str_val) - 1u);
+    (void)ipo_ext_call(SLATE_SETTINGS_EXT_NAME, SLATE_SET_OP_ADD_ITEM, s_net_de_tab_id, (uintptr_t)&it, 0u, 0u);
+}
+
 static void rtl8139_kmd_tick(void) {
+    net_try_register_de_settings();
     if (!net_lock_trylock()) return;
     net_poll();
     net_lock_release();
@@ -930,6 +1025,11 @@ int kmd_main_init(void) {
 
 int kmd_main_cleanup(void) {
     async_stop_task("rtl8139_poll");
+    if (s_net_de_tab_id != 0u) {
+        (void)ipo_ext_call(SLATE_SETTINGS_EXT_NAME, SLATE_SET_OP_UNREGISTER,
+                           s_net_de_tab_id, 0u, 0u, 0u);
+        s_net_de_tab_id = 0u;
+    }
     unregister_net_syscalls();
 
     if (s_ipv6_ext_id != 0u) {

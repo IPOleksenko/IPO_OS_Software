@@ -384,6 +384,20 @@
 #define IPO_SYSCALL_ASHEN_SYSINFO         0x2210u
 #define IPO_SYSCALL_ASHEN_NET_NUDGE       0x2211u
 
+/* Microphone Driver & Audio Capture Extension Syscalls (0x2230..0x223F) */
+#define IPO_SYSCALL_MIC_GET_INFO          0x2230u
+#define IPO_SYSCALL_MIC_SET_CONFIG        0x2231u
+#define IPO_SYSCALL_MIC_OPEN              0x2232u
+#define IPO_SYSCALL_MIC_READ              0x2233u
+#define IPO_SYSCALL_MIC_CLOSE             0x2234u
+
+/* MIDI & Hardware Instrument Capture Extension Syscalls (0x2240..0x224F) */
+#define IPO_SYSCALL_MIDI_GET_INFO         0x2240u
+#define IPO_SYSCALL_MIDI_READ             0x2241u
+#define IPO_SYSCALL_MIDI_WRITE            0x2242u
+#define IPO_SYSCALL_MIDI_INJECT           0x2243u
+#define IPO_SYSCALL_MIDI_CLEAR            0x2244u
+
 #define IPO_RTC_SET_AUTO                  0u
 #define IPO_RTC_SET_MS                    1u
 #define IPO_RTC_SET_SEC                   2u

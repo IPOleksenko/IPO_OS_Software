@@ -4,8 +4,16 @@ import argparse
 import os
 import struct
 import sys
+import time
+
+try:
+    import fcntl
+except ImportError:
+    fcntl = None
 
 BLOCK_SIZE = 512
+IPO_FS_SB_HOST_BUSY = 0x80000000
+IPO_FS_SB_HOST_SEQ_MASK = 0x7FFFFFFF
 IPO_INODE_EXTENTS = 4
 IPO_EXTENT_NODE_EXTENTS = 20
 IPO_INODE_TYPE_DIR = 0x1
@@ -61,20 +69,87 @@ class DiskImage:
             raise DiskError(f"image not found: {path}")
         self.path = path
         self.start_lba = start_lba
-        self.f = open(path, 'r+b')
+        self.f = open(path, 'r+b', buffering=0)
         self.sb = None
+        self._inode_alloc_hint = 0
+        self._block_alloc_hint = 0
+        self._host_write_active = False
+        self._host_flock = False
+        self._last_heartbeat = 0.0
         try:
             self._load_superblock()
         except DiskError as e:
             if require_format:
                 self.sb = None
             else:
+                self.f.close()
                 raise
 
+    def __enter__(self):
+        return self
+
+    def __exit__(self, exc_type, exc_val, exc_tb):
+        self.close()
+
+    def _begin_host_write(self):
+        if self._host_write_active:
+            now = time.monotonic()
+            if now - self._last_heartbeat >= 0.15 and self.sb is not None:
+                seq = ((self.sb.get('reserved', 0) & IPO_FS_SB_HOST_SEQ_MASK) + 1) & IPO_FS_SB_HOST_SEQ_MASK
+                if seq == 0:
+                    seq = 1
+                self.sb['reserved'] = IPO_FS_SB_HOST_BUSY | seq
+                self._save_superblock(raw_write=True)
+                self._last_heartbeat = now
+            return
+        if fcntl is not None and not self._host_flock:
+            try:
+                fcntl.flock(self.f.fileno(), fcntl.LOCK_EX)
+                self._host_flock = True
+            except OSError:
+                pass
+        if self.sb is not None:
+            try:
+                self._load_superblock()
+            except DiskError:
+                pass
+            seq = ((self.sb.get('reserved', 0) & IPO_FS_SB_HOST_SEQ_MASK) + 1) & IPO_FS_SB_HOST_SEQ_MASK
+            if seq == 0:
+                seq = 1
+            self.sb['reserved'] = IPO_FS_SB_HOST_BUSY | seq
+            self._save_superblock(raw_write=True)
+        self._host_write_active = True
+        self._last_heartbeat = time.monotonic()
+
     def close(self):
-        self.f.flush()
-        os.fsync(self.f.fileno())
-        self.f.close()
+        if not self.f or self.f.closed:
+            return
+        try:
+            if self._host_write_active and self.sb is not None:
+                self.f.flush()
+                try:
+                    os.fsync(self.f.fileno())
+                except OSError:
+                    pass
+                seq = ((self.sb.get('reserved', 0) & IPO_FS_SB_HOST_SEQ_MASK) + 1) & IPO_FS_SB_HOST_SEQ_MASK
+                if seq == 0:
+                    seq = 1
+                self.sb['reserved'] = seq
+                self._save_superblock(raw_write=True)
+                self._host_write_active = False
+            self.f.flush()
+            try:
+                os.fsync(self.f.fileno())
+            except OSError:
+                pass
+        finally:
+            if fcntl is not None and self._host_flock:
+                try:
+                    fcntl.flock(self.f.fileno(), fcntl.LOCK_UN)
+                except OSError:
+                    pass
+                self._host_flock = False
+            self.f.close()
 
     # ================= BLOCK IO =================
 
@@ -83,18 +158,45 @@ class DiskImage:
             raise DiskError(f"invalid negative block index: {idx}")
         self.f.seek((self.start_lba + idx) * BLOCK_SIZE)
 
-    def read_block(self, idx):
+    def read_blocks(self, idx, count):
+        if count <= 0:
+            return b''
+        need = count * BLOCK_SIZE
         self._seek_block(idx)
-        data = self.f.read(BLOCK_SIZE)
-        if len(data) != BLOCK_SIZE:
-            raise DiskError("short read")
-        return data
+        chunks = []
+        got = 0
+        while got < need:
+            c = self.f.read(need - got)
+            if not c:
+                raise DiskError("short read")
+            chunks.append(c)
+            got += len(c)
+        return chunks[0] if len(chunks) == 1 else b''.join(chunks)
+
+    def write_blocks(self, idx, data, raw_write=False):
+        nbytes = len(data)
+        if nbytes == 0:
+            return
+        if nbytes % BLOCK_SIZE != 0:
+            raise DiskError("bad block size")
+        if not raw_write:
+            self._begin_host_write()
+        self._seek_block(idx)
+        mv = memoryview(data)
+        sent = 0
+        while sent < nbytes:
+            w = self.f.write(mv[sent:])
+            if not w:
+                raise DiskError("short write")
+            sent += w
+
+    def read_block(self, idx):
+        return self.read_blocks(idx, 1)
 
     def write_block(self, idx, data):
         if len(data) != BLOCK_SIZE:
             raise DiskError("bad block size")
-        self._seek_block(idx)
-        self.f.write(data)
+        self.write_blocks(idx, data)
 
     # ================= SUPERBLOCK =================
 
@@ -125,7 +227,7 @@ class DiskImage:
             'dynamic_inodes_used': sb[14],
         }
 
-    def _save_superblock(self):
+    def _save_superblock(self, raw_write=False):
         magic = b'IPO_FS\x00\x00'
         sb_data = struct.pack(SB_FMT,
             magic,
@@ -146,7 +248,7 @@ class DiskImage:
         )
         sb_block = bytearray(self.read_block(0))
         sb_block[:SB_SIZE] = sb_data
-        self.write_block(0, bytes(sb_block))
+        self.write_blocks(0, bytes(sb_block), raw_write=raw_write)
 
     def format_disk(self, total_inodes=None):
         """Format disk with a new IPO_FS filesystem"""
@@ -329,12 +431,51 @@ class DiskImage:
             'next_extent_node': 0,
         }
 
+    def free_block_range(self, phys_start, count):
+        if count <= 0:
+            return
+        data_start = self.sb['data_blocks_start']
+        fs_end = self.sb['fs_size_blocks']
+        if phys_start < data_start:
+            delta = data_start - phys_start
+            phys_start += delta
+            count -= delta
+        if phys_start + count > fs_end:
+            count = fs_end - phys_start
+        if count <= 0:
+            return
+        bit_start = phys_start - data_start
+        bit_end = bit_start + count
+        bits_per_blk = BLOCK_SIZE * 8
+        first_blk = bit_start // bits_per_blk
+        cur_bit = bit_start
+        while cur_bit < bit_end:
+            blk_idx = cur_bit // bits_per_blk
+            blk_end = min(bit_end, (blk_idx + 1) * bits_per_blk)
+            bmap_lba = self.sb['block_bitmap_start'] + blk_idx
+            buf = bytearray(self.read_block(bmap_lba))
+            local_start = cur_bit - blk_idx * bits_per_blk
+            local_end = blk_end - blk_idx * bits_per_blk
+            # Clear byte-aligned middle quickly, bit masks at ends
+            while local_start < local_end:
+                byte_idx = local_start >> 3
+                bit_in_byte = local_start & 7
+                if bit_in_byte == 0 and (local_end - local_start) >= 8:
+                    buf[byte_idx] = 0
+                    local_start += 8
+                else:
+                    buf[byte_idx] &= ~(1 << bit_in_byte) & 0xFF
+                    local_start += 1
+            self.write_block(bmap_lba, bytes(buf))
+            cur_bit = blk_end
+        if first_blk < self._block_alloc_hint:
+            self._block_alloc_hint = first_blk
+
     def free_inode_blocks(self, inode):
         # Free primary extents
         for ext in inode.get('extents', []):
             if ext['block_count'] > 0 and ext['physical_block'] >= self.sb['data_blocks_start']:
-                for b in range(ext['block_count']):
-                    self.bitmap_set(self.sb['block_bitmap_start'], (ext['physical_block'] + b) - self.sb['data_blocks_start'], 0)
+                self.free_block_range(ext['physical_block'], ext['block_count'])
             ext['block_count'] = 0
             ext['physical_block'] = 0
             ext['logical_block'] = 0
@@ -352,11 +493,9 @@ class DiskImage:
             for i in range(count):
                 e_off = 16 + i * 24
                 l_blk, p_blk, b_cnt, flg = struct.unpack_from('<QQII', raw, e_off)
-                if p_blk >= self.sb['data_blocks_start'] and p_blk < self.sb['fs_size_blocks']:
-                    max_b = min(b_cnt, self.sb['fs_size_blocks'] - p_blk)
-                    for b in range(max_b):
-                        self.bitmap_set(self.sb['block_bitmap_start'], (p_blk + b) - self.sb['data_blocks_start'], 0)
-            self.bitmap_set(self.sb['block_bitmap_start'], curr - self.sb['data_blocks_start'], 0)
+                if b_cnt > 0 and p_blk >= self.sb['data_blocks_start'] and p_blk < self.sb['fs_size_blocks']:
+                    self.free_block_range(p_blk, b_cnt)
+            self.free_block_range(curr, 1)
             curr = next_node
         inode['next_extent_node'] = 0
 
@@ -390,11 +529,39 @@ class DiskImage:
     # ================= ALLOCATION =================
 
     def allocate_inode(self):
-        for i in range(self.sb['primary_inodes']):
-            if not self.bitmap_get(self.sb['inode_bitmap_start'], i):
-                self.bitmap_set(self.sb['inode_bitmap_start'], i, 1)
-                self.write_inode(i + 1, self.empty_inode())
-                return i + 1
+        primary_inodes = self.sb['primary_inodes']
+        if primary_inodes > 0:
+            bits_per_blk = BLOCK_SIZE * 8
+            num_bmp_blocks = (primary_inodes + bits_per_blk - 1) // bits_per_blk
+            start_b = self._inode_alloc_hint % num_bmp_blocks
+            full_ff = b'\xff' * BLOCK_SIZE
+            for pass_range in (range(start_b, num_bmp_blocks), range(0, start_b)):
+                b = pass_range.start
+                end_b = pass_range.stop
+                while b < end_b:
+                    batch = min(64, end_b - b)
+                    chunk = self.read_blocks(self.sb['inode_bitmap_start'] + b, batch)
+                    for sub in range(batch):
+                        blk_idx = b + sub
+                        sec = chunk[sub * BLOCK_SIZE:(sub + 1) * BLOCK_SIZE]
+                        if sec == full_ff:
+                            continue
+                        for byte_idx in range(BLOCK_SIZE):
+                            bv = sec[byte_idx]
+                            if bv != 0xFF:
+                                for bit in range(8):
+                                    if not (bv & (1 << bit)):
+                                        bit_idx = (blk_idx * bits_per_blk) + (byte_idx * 8) + bit
+                                        if bit_idx >= primary_inodes:
+                                            break
+                                        buf = bytearray(sec)
+                                        buf[byte_idx] |= (1 << bit)
+                                        self.write_block(self.sb['inode_bitmap_start'] + blk_idx, bytes(buf))
+                                        self._inode_alloc_hint = blk_idx
+                                        ino = bit_idx + 1
+                                        self.write_inode(ino, self.empty_inode())
+                                        return ino
+                    b += batch
         # Search existing dynamic chunks
         curr = self.sb.get('dynamic_chunk_tree', 0)
         last_node_blk = 0
@@ -426,25 +593,9 @@ class DiskImage:
         chunk_ino_cnt = 64
         tbl_blocks = (chunk_ino_cnt * INODE_SIZE + BLOCK_SIZE - 1) // BLOCK_SIZE
         # Reserve contiguous blocks in data bitmap
-        total = self.sb['fs_size_blocks'] - self.sb['data_blocks_start']
-        run_start = -1
-        run_len = 0
-        for bit_idx in range(total):
-            if not self.bitmap_get(self.sb['block_bitmap_start'], bit_idx):
-                if run_start < 0:
-                    run_start = bit_idx
-                run_len += 1
-                if run_len == tbl_blocks:
-                    break
-            else:
-                run_start = -1
-                run_len = 0
-        if run_len < tbl_blocks:
+        tbl_blk, alloc_cnt = self.allocate_block_range(tbl_blocks, zero=True, require_exact=True)
+        if tbl_blk < 0 or alloc_cnt < tbl_blocks:
             return -1
-        for k in range(tbl_blocks):
-            self.bitmap_set(self.sb['block_bitmap_start'], run_start + k, 1)
-            self.write_block(self.sb['data_blocks_start'] + run_start + k, b'\x00' * BLOCK_SIZE)
-        tbl_blk = self.sb['data_blocks_start'] + run_start
         start_ino = self.sb['inode_count'] + 1
         new_bmp = 1
         new_free = chunk_ino_cnt - 1
@@ -484,31 +635,101 @@ class DiskImage:
         self._save_superblock()
         return start_ino
 
-    def allocate_block(self):
+    def allocate_block_range(self, max_count, zero=False, require_exact=False):
+        if max_count <= 0:
+            return -1, 0
         total = self.sb['fs_size_blocks'] - self.sb['data_blocks_start']
-        num_bitmap_blocks = (total + BLOCK_SIZE * 8 - 1) // (BLOCK_SIZE * 8)
-        start_b = getattr(self, '_block_alloc_hint', 0)
-        if start_b >= num_bitmap_blocks:
-            start_b = 0
+        if total <= 0:
+            return -1, 0
+        bits_per_blk = BLOCK_SIZE * 8
+        num_bitmap_blocks = (total + bits_per_blk - 1) // bits_per_blk
+        start_b = self._block_alloc_hint % num_bitmap_blocks
+        full_ff = b'\xff' * BLOCK_SIZE
+        want = min(max_count, bits_per_blk)
         for pass_range in (range(start_b, num_bitmap_blocks), range(0, start_b)):
-            for b in pass_range:
-                blk_lba = self.sb['block_bitmap_start'] + b
-                raw = bytearray(self.read_block(blk_lba))
-                words = struct.unpack('<' + ('I' * (BLOCK_SIZE // 4)), raw)
-                for w_idx, w in enumerate(words):
-                    if w != 0xFFFFFFFF:
-                        for bit in range(32):
-                            if not (w & (1 << bit)):
-                                bit_idx = (b * BLOCK_SIZE * 8) + (w_idx * 32) + bit
-                                if bit_idx >= total:
-                                    return -1
-                                raw[w_idx * 4 + (bit // 8)] |= (1 << (bit % 8))
-                                self.write_block(blk_lba, bytes(raw))
-                                phys = self.sb['data_blocks_start'] + bit_idx
-                                self.write_block(phys, b'\x00' * BLOCK_SIZE)
-                                self._block_alloc_hint = b
-                                return phys
-        return -1
+            b = pass_range.start
+            end_b = pass_range.stop
+            while b < end_b:
+                batch = min(64, end_b - b)
+                chunk = self.read_blocks(self.sb['block_bitmap_start'] + b, batch)
+                for sub in range(batch):
+                    blk_idx = b + sub
+                    sec = chunk[sub * BLOCK_SIZE:(sub + 1) * BLOCK_SIZE]
+                    if sec == full_ff:
+                        continue
+                    blk_base_bit = blk_idx * bits_per_blk
+                    valid_in_blk = min(bits_per_blk, total - blk_base_bit)
+                    if valid_in_blk <= 0:
+                        continue
+                    # Fast byte-level scan for first free bit, then extend contiguous run
+                    byte_lim = (valid_in_blk + 7) // 8
+                    run_start = -1
+                    run_len = 0
+                    for byte_idx in range(byte_lim):
+                        bv = sec[byte_idx]
+                        if bv == 0xFF:
+                            if run_len > 0 and not require_exact:
+                                break
+                            run_start = -1
+                            run_len = 0
+                            continue
+                        if bv == 0 and run_start >= 0:
+                            avail = min(8, valid_in_blk - byte_idx * 8)
+                            take = min(avail, want - run_len)
+                            run_len += take
+                            if run_len >= want:
+                                break
+                            continue
+                        for bit in range(8):
+                            local_bit = byte_idx * 8 + bit
+                            if local_bit >= valid_in_blk:
+                                break
+                            if (bv & (1 << bit)) == 0:
+                                if run_start < 0:
+                                    run_start = local_bit
+                                run_len += 1
+                                if run_len >= want:
+                                    break
+                            else:
+                                if run_len > 0 and not require_exact:
+                                    break
+                                run_start = -1
+                                run_len = 0
+                        if run_len >= want or (run_len > 0 and sec[byte_idx] != 0 and not require_exact and run_start < byte_idx * 8 + 8):
+                            # Check if run stopped inside this byte
+                            if run_start >= 0 and run_len < want:
+                                end_local = run_start + run_len
+                                if end_local < (byte_idx + 1) * 8 and not require_exact:
+                                    break
+                    if run_len > 0 and (not require_exact or run_len >= want):
+                        buf = bytearray(sec)
+                        cur = run_start
+                        end_local = run_start + run_len
+                        while cur < end_local:
+                            bi = cur >> 3
+                            if (cur & 7) == 0 and (end_local - cur) >= 8:
+                                buf[bi] = 0xFF
+                                cur += 8
+                            else:
+                                buf[bi] |= (1 << (cur & 7))
+                                cur += 1
+                        self.write_block(self.sb['block_bitmap_start'] + blk_idx, bytes(buf))
+                        phys = self.sb['data_blocks_start'] + blk_base_bit + run_start
+                        if zero:
+                            zeros = b'\x00' * (min(run_len, 256) * BLOCK_SIZE)
+                            zoff = 0
+                            while zoff < run_len:
+                                zc = min(256, run_len - zoff)
+                                self.write_blocks(phys + zoff, zeros[:zc * BLOCK_SIZE])
+                                zoff += zc
+                        self._block_alloc_hint = blk_idx
+                        return phys, run_len
+                b += batch
+        return -1, 0
+
+    def allocate_block(self):
+        phys, _ = self.allocate_block_range(1, zero=True, require_exact=True)
+        return phys
 
     # ================= BLOCKS FOR INODE (LINKED EXTENTS) =================
 
@@ -655,27 +876,169 @@ class DiskImage:
             return -1, ''
         return self._resolve_parts(parts[:-1]), parts[-1]
 
+    def _collect_extents(self, inode):
+        exts = []
+        for ext in inode.get('extents', []):
+            if ext['block_count'] > 0:
+                exts.append((ext['logical_block'], ext['physical_block'], ext['block_count']))
+        curr = inode.get('next_extent_node', 0)
+        seen = set()
+        while curr != 0 and curr not in seen:
+            seen.add(curr)
+            raw = self.read_block(curr)
+            count, _, next_node = struct.unpack_from('<IIQ', raw, 0)
+            for i in range(min(count, IPO_EXTENT_NODE_EXTENTS)):
+                e_off = 16 + i * 24
+                l_blk, p_blk, b_cnt, _ = struct.unpack_from('<QQII', raw, e_off)
+                if b_cnt > 0:
+                    exts.append((l_blk, p_blk, b_cnt))
+            curr = next_node
+        return exts
+
     def read_inode_bytes(self, inode, size, offset):
-        if offset >= inode['size']:
+        if offset >= inode['size'] or size <= 0:
             return b''
         if offset + size > inode['size']:
             size = inode['size'] - offset
         first_block = offset // BLOCK_SIZE
         last_block = (offset + size - 1) // BLOCK_SIZE
+        exts = self._collect_extents(inode)
         result = bytearray()
+        cur_blk = first_block
         copied = 0
-        for b in range(first_block, last_block + 1):
-            phys = self.get_block_for_inode(inode, b, alloc=False)
-            block_offset = offset % BLOCK_SIZE if b == first_block else 0
-            tocopy = min(BLOCK_SIZE - block_offset, size - copied)
-            if phys <= 0:
+        while cur_blk <= last_block:
+            # Find extent covering cur_blk or next extent beyond cur_blk
+            hit_phys = -1
+            hit_run = 0
+            for l_blk, p_blk, b_cnt in exts:
+                if l_blk <= cur_blk < l_blk + b_cnt:
+                    delta = cur_blk - l_blk
+                    hit_phys = p_blk + delta
+                    hit_run = min(b_cnt - delta, last_block - cur_blk + 1)
+                    break
+            if hit_phys <= 0:
+                block_offset = offset % BLOCK_SIZE if cur_blk == first_block else 0
+                tocopy = min(BLOCK_SIZE - block_offset, size - copied)
                 result.extend(b'\x00' * tocopy)
                 copied += tocopy
+                cur_blk += 1
                 continue
-            block_data = self.read_block(phys)
-            result.extend(block_data[block_offset:block_offset + tocopy])
-            copied += tocopy
+            # Read contiguous physical run in batched chunks (up to 2048 blocks = 1 MiB)
+            rem_run = hit_run
+            while rem_run > 0:
+                step = min(rem_run, 2048)
+                raw = self.read_blocks(hit_phys, step)
+                start_in_raw = offset % BLOCK_SIZE if cur_blk == first_block else 0
+                take = min(len(raw) - start_in_raw, size - copied)
+                result.extend(raw[start_in_raw:start_in_raw + take])
+                copied += take
+                cur_blk += step
+                hit_phys += step
+                rem_run -= step
         return bytes(result)
+
+    def _append_inode_extent_range(self, inode, logical, phys, count, ext_cache):
+        """Append contiguous extent [logical..logical+count) -> [phys..phys+count) using cached tail extent node."""
+        # 1. Try extending or inserting into primary extents (only when no chained nodes yet)
+        if inode.get('next_extent_node', 0) == 0:
+            for ext in inode['extents']:
+                if ext['block_count'] > 0 and ext['logical_block'] + ext['block_count'] == logical and ext['physical_block'] + ext['block_count'] == phys:
+                    ext['block_count'] += count
+                    return
+            for ext in inode['extents']:
+                if ext['block_count'] == 0:
+                    ext['logical_block'] = logical
+                    ext['physical_block'] = phys
+                    ext['block_count'] = count
+                    ext['flags'] = 0
+                    return
+        # 2. Locate tail chained node once if needed
+        last_node_blk = ext_cache.get('last_node_blk', 0)
+        last_raw = ext_cache.get('last_raw')
+        if last_node_blk == 0 and inode.get('next_extent_node', 0) != 0:
+            curr = inode['next_extent_node']
+            while curr != 0:
+                raw = bytearray(self.read_block(curr))
+                _, _, next_node = struct.unpack_from('<IIQ', raw, 0)
+                last_node_blk = curr
+                last_raw = raw
+                curr = next_node
+            ext_cache['last_node_blk'] = last_node_blk
+            ext_cache['last_raw'] = last_raw
+
+        if last_node_blk != 0 and last_raw is not None:
+            ecnt, _, _ = struct.unpack_from('<IIQ', last_raw, 0)
+            if ecnt > 0:
+                last_off = 16 + (ecnt - 1) * 24
+                l_blk, p_blk, b_cnt, flg = struct.unpack_from('<QQII', last_raw, last_off)
+                if l_blk + b_cnt == logical and p_blk + b_cnt == phys:
+                    struct.pack_into('<QQII', last_raw, last_off, l_blk, p_blk, b_cnt + count, flg)
+                    self.write_block(last_node_blk, bytes(last_raw))
+                    return
+            if ecnt < IPO_EXTENT_NODE_EXTENTS:
+                new_off = 16 + ecnt * 24
+                struct.pack_into('<QQII', last_raw, new_off, logical, phys, count, 0)
+                struct.pack_into('<I', last_raw, 0, ecnt + 1)
+                self.write_block(last_node_blk, bytes(last_raw))
+                return
+
+        # 3. Allocate a new chained extent node block
+        new_node_blk = self.allocate_block()
+        if new_node_blk < 0:
+            raise DiskError("disk full: no free blocks")
+        node_buf = bytearray(BLOCK_SIZE)
+        struct.pack_into('<IIQ', node_buf, 0, 1, 0, 0)
+        struct.pack_into('<QQII', node_buf, 16, logical, phys, count, 0)
+        self.write_block(new_node_blk, bytes(node_buf))
+        if last_node_blk != 0 and last_raw is not None:
+            struct.pack_into('<Q', last_raw, 8, new_node_blk)
+            self.write_block(last_node_blk, bytes(last_raw))
+        else:
+            inode['next_extent_node'] = new_node_blk
+        ext_cache['last_node_blk'] = new_node_blk
+        ext_cache['last_raw'] = node_buf
+
+    def _write_file_payload(self, target_ino, inode, data: bytes):
+        size = len(data)
+        # Skip redundant free+rewrite if exact content is already stored cleanly
+        if (inode['mode'] & 1) == 0 and inode['links_count'] > 0 and inode['size'] == size:
+            if size == 0 or self.read_inode_bytes(inode, size, 0) == data:
+                if inode['mode'] == 0:
+                    inode['mode'] = 2
+                    self.write_inode(target_ino, inode)
+                return
+
+        if inode['mode'] == 0:
+            inode['mode'] = 2
+        if inode['links_count'] == 0:
+            inode['links_count'] = 1
+        self.free_inode_blocks(inode)
+        inode['size'] = 0
+
+        if size > 0:
+            total_blocks = (size + BLOCK_SIZE - 1) // BLOCK_SIZE
+            rem = total_blocks * BLOCK_SIZE - size
+            padded = data + (b'\x00' * rem) if rem else data
+            mv = memoryview(padded)
+            ext_cache = {}
+            logical = 0
+            while logical < total_blocks:
+                phys, got = self.allocate_block_range(total_blocks - logical, zero=False, require_exact=False)
+                if phys < 0 or got <= 0:
+                    raise DiskError("disk full: no free blocks")
+                # Write newly allocated contiguous run in chunks up to 2048 blocks (1 MiB)
+                w_off = 0
+                while w_off < got:
+                    step = min(got - w_off, 2048)
+                    b0 = (logical + w_off) * BLOCK_SIZE
+                    b1 = b0 + step * BLOCK_SIZE
+                    self.write_blocks(phys + w_off, mv[b0:b1])
+                    w_off += step
+                self._append_inode_extent_range(inode, logical, phys, got, ext_cache)
+                logical += got
+
+        inode['size'] = size
+        self.write_inode(target_ino, inode)
 
     def write_inode_bytes(self, ino, inode, data, offset):
         size = len(data)
@@ -709,19 +1072,64 @@ class DiskImage:
 
     # ================= DIRECTORY =================
 
+    def dir_is_valid(self, dirino):
+        din = self.read_inode(dirino)
+        if (din['mode'] & 1) == 0 or din['size'] < 40:
+            return False
+        raw = self.read_inode_bytes(din, din['size'], 0)
+        if len(raw) < 40 or len(raw) != din['size']:
+            return False
+        i0, r0, nl0, _ = _unpack_direntry_hdr(raw[0:DIRENTRY_HDR_SIZE])
+        if i0 != dirino or r0 < 20 or (r0 & 3) != 0 or r0 > len(raw) or nl0 != 1 or raw[DIRENTRY_HDR_SIZE:DIRENTRY_HDR_SIZE + 1] != b'.':
+            return False
+        i1, r1, nl1, _ = _unpack_direntry_hdr(raw[r0:r0 + DIRENTRY_HDR_SIZE])
+        if i1 == 0 or r1 < 20 or (r1 & 3) != 0 or (r0 + r1) > len(raw) or nl1 != 2 or raw[r0 + DIRENTRY_HDR_SIZE:r0 + DIRENTRY_HDR_SIZE + 2] != b'..':
+            return False
+        off = 0
+        while off < len(raw):
+            if off + DIRENTRY_HDR_SIZE > len(raw):
+                return False
+            _, rl, nl, _ = _unpack_direntry_hdr(raw[off:off + DIRENTRY_HDR_SIZE])
+            if rl < DIRENTRY_HDR_SIZE or (rl & 3) != 0 or off + rl > len(raw) or DIRENTRY_HDR_SIZE + nl > rl:
+                return False
+            off += rl
+        return off == len(raw)
+
+    def repair_dir(self, dirino, parent_ino):
+        """Rebuild a corrupted directory block in a fresh block without clobbering any colliding extent."""
+        din = self.read_inode(dirino)
+        blk = self.allocate_block()
+        if blk < 0:
+            raise DiskError("no free block")
+        dots = bytearray(BLOCK_SIZE)
+        dots[:40] = self.pack_dir_dots(dirino, parent_ino)
+        self.write_block(blk, bytes(dots))
+        din['mode'] = (din['mode'] & ~IPO_INODE_TYPE_FILE) | IPO_INODE_TYPE_DIR
+        if din['links_count'] < 2:
+            din['links_count'] = 2
+        din['extents'] = [
+            {'logical_block': 0, 'physical_block': blk, 'block_count': 1, 'flags': 0},
+            {'logical_block': 0, 'physical_block': 0, 'block_count': 0, 'flags': 0},
+            {'logical_block': 0, 'physical_block': 0, 'block_count': 0, 'flags': 0},
+            {'logical_block': 0, 'physical_block': 0, 'block_count': 0, 'flags': 0},
+        ]
+        din['next_extent_node'] = 0
+        din['size'] = 40
+        self.write_inode(dirino, din)
+
     def dir_entries(self, inode):
         size = inode['size']
+        if size <= 0:
+            return
+        raw = self.read_inode_bytes(inode, size, 0)
         offset = 0
-        while offset + DIRENTRY_HDR_SIZE <= size:
-            raw_hdr = self.read_inode_bytes(inode, DIRENTRY_HDR_SIZE, offset)
-            if len(raw_hdr) < DIRENTRY_HDR_SIZE:
+        n = len(raw)
+        while offset + DIRENTRY_HDR_SIZE <= n:
+            ino, rec_len, name_len, typ = _unpack_direntry_hdr(raw[offset:offset + DIRENTRY_HDR_SIZE])
+            if rec_len < DIRENTRY_HDR_SIZE or offset + rec_len > n:
                 break
-            ino, rec_len, name_len, typ = _unpack_direntry_hdr(raw_hdr)
-            if rec_len < DIRENTRY_HDR_SIZE:
-                break
-            if ino != 0 and name_len > 0:
-                raw_name = self.read_inode_bytes(inode, name_len, offset + DIRENTRY_HDR_SIZE)
-                name = raw_name.decode('utf-8', errors='replace')
+            if ino != 0 and name_len > 0 and DIRENTRY_HDR_SIZE + name_len <= rec_len:
+                name = raw[offset + DIRENTRY_HDR_SIZE:offset + DIRENTRY_HDR_SIZE + name_len].decode('utf-8', errors='replace')
                 yield {'inode': ino, 'type': typ, 'name': name, 'offset': offset, 'rec_len': rec_len}
             offset += rec_len
 
@@ -741,15 +1149,13 @@ class DiskImage:
         needed_rec_len = (DIRENTRY_HDR_SIZE + name_len + 1 + 3) & ~3
 
         # Search for a deleted slot (inode == 0) with rec_len >= needed_rec_len
+        raw = self.read_inode_bytes(din, din['size'], 0) if din['size'] > 0 else b''
         offset = 0
-        target_offset = din['size']
+        target_offset = len(raw)
         actual_rec_len = needed_rec_len
-        while offset + DIRENTRY_HDR_SIZE <= din['size']:
-            raw_hdr = self.read_inode_bytes(din, DIRENTRY_HDR_SIZE, offset)
-            if len(raw_hdr) < DIRENTRY_HDR_SIZE:
-                break
-            slot_ino, slot_rec_len, _, _ = _unpack_direntry_hdr(raw_hdr)
-            if slot_rec_len < DIRENTRY_HDR_SIZE:
+        while offset + DIRENTRY_HDR_SIZE <= len(raw):
+            slot_ino, slot_rec_len, _, _ = _unpack_direntry_hdr(raw[offset:offset + DIRENTRY_HDR_SIZE])
+            if slot_rec_len < DIRENTRY_HDR_SIZE or offset + slot_rec_len > len(raw):
                 break
             if slot_ino == 0 and slot_rec_len >= needed_rec_len:
                 target_offset = offset
@@ -791,11 +1197,7 @@ class DiskImage:
         inode = self.read_inode(ino)
         if inode['mode'] & 1:
             raise DiskError("is dir")
-        data = bytearray()
-        for b in range((inode['size'] + BLOCK_SIZE - 1) // BLOCK_SIZE):
-            phys = self.get_block_for_inode(inode, b)
-            data += self.read_block(phys)
-        return bytes(data[:inode['size']])
+        return self.read_inode_bytes(inode, inode['size'], 0)
 
     def mkdir(self, path):
         parent, name = self.path_parent(path)
@@ -838,22 +1240,22 @@ class DiskImage:
 
     def write_text(self, path, text):
         parent, name = self.path_parent(path)
+        if parent < 0 or not name:
+            raise DiskError("invalid path")
         ino = self.path_resolve(path)
         if ino < 0:
             ino = self.allocate_inode()
+            if ino < 0:
+                raise DiskError("no inodes")
             inode = self.empty_inode()
             inode['mode'] = 2
             inode['links_count'] = 1
             self.write_inode(ino, inode)
-            self.dir_add_entry(parent, name, ino, 2)
+            if not self.dir_add_entry(parent, name, ino, 2):
+                raise DiskError("dir_add failed")
         inode = self.read_inode(ino)
-        data = text.encode()
-        inode['size'] = len(data)
-        for i in range((len(data) + BLOCK_SIZE - 1) // BLOCK_SIZE):
-            phys = self.get_block_for_inode(inode, i, alloc=True)
-            chunk = data[i * BLOCK_SIZE:(i + 1) * BLOCK_SIZE].ljust(BLOCK_SIZE, b'\x00')
-            self.write_block(phys, chunk)
-        self.write_inode(ino, inode)
+        data = text.encode() if isinstance(text, str) else bytes(text)
+        self._write_file_payload(ino, inode, data)
 
     def put(self, localpath, destpath):
         """Copy a local host file into `destpath` on the IPO_FS image."""
@@ -907,27 +1309,7 @@ class DiskImage:
         inode = self.read_inode(target)
         if inode['mode'] & 1:
             raise DiskError(f'destination is a directory: {destpath}')
-        if inode['mode'] == 0:
-            inode['mode'] = 2
-        if inode['links_count'] == 0:
-            inode['links_count'] = 1
-        self.free_inode_blocks(inode)
-        inode['size'] = 0
-        self.write_inode(target, inode)
-
-        # write new data
-        size = len(data)
-        written = 0
-        for i in range((size + BLOCK_SIZE - 1) // BLOCK_SIZE if size > 0 else 0):
-            phys = self.get_block_for_inode(inode, i, alloc=True)
-            chunk = data[i * BLOCK_SIZE:(i + 1) * BLOCK_SIZE]
-            if len(chunk) < BLOCK_SIZE:
-                chunk = chunk.ljust(BLOCK_SIZE, b'\x00')
-            self.write_block(phys, chunk)
-            written += len(chunk)
-
-        inode['size'] = size
-        self.write_inode(target, inode)
+        self._write_file_payload(target, inode, data)
         return True
 
     def delete(self, path):
@@ -957,6 +1339,9 @@ class DiskImage:
         # clear inode bitmap (primary vs dynamic chunk)
         if ino <= self.sb['primary_inodes']:
             self.bitmap_set(self.sb['inode_bitmap_start'], ino - 1, 0)
+            blk_idx = (ino - 1) // (BLOCK_SIZE * 8)
+            if blk_idx < self._inode_alloc_hint:
+                self._inode_alloc_hint = blk_idx
         else:
             curr = self.sb.get('dynamic_chunk_tree', 0)
             seen = set()
@@ -1008,36 +1393,33 @@ def main():
     args = p.parse_args()
 
     require_format = args.cmd == 'format'
-    d = DiskImage(args.image, args.start_lba, require_format=require_format)
-
-    if args.cmd == 'format':
-        d.format_disk()
-    elif args.cmd == 'ls':
-        for n, t in d.ls(args.path):
-            print(n + ('/' if t & 1 else ''))
-    elif args.cmd == 'cat':
-        sys.stdout.buffer.write(d.cat(args.path))
-    elif args.cmd == 'mkdir':
-        try:
-            d.mkdir(args.path)
-        except DiskError as e:
-            if "already exists" not in str(e):
-                raise
-    elif args.cmd == 'touch':
-        if getattr(args, 'text', None) is None:
-            d.write_text(args.path, '')
-        else:
-            if os.path.isfile(args.text):
-                d.put(args.text, args.path)
+    with DiskImage(args.image, args.start_lba, require_format=require_format) as d:
+        if args.cmd == 'format':
+            d.format_disk()
+        elif args.cmd == 'ls':
+            for n, t in d.ls(args.path):
+                print(n + ('/' if t & 1 else ''))
+        elif args.cmd == 'cat':
+            sys.stdout.buffer.write(d.cat(args.path))
+        elif args.cmd == 'mkdir':
+            try:
+                d.mkdir(args.path)
+            except DiskError as e:
+                if "already exists" not in str(e):
+                    raise
+        elif args.cmd == 'touch':
+            if getattr(args, 'text', None) is None:
+                d.write_text(args.path, '')
             else:
-                d.write_text(args.path, args.text)
-    elif args.cmd == 'put':
-        d.put(args.src, args.dest)
-    elif args.cmd == 'rm':
-        if not d.delete(args.path):
-            print('rm failed', file=sys.stderr); sys.exit(1)
-
-    d.close()
+                if os.path.isfile(args.text):
+                    d.put(args.text, args.path)
+                else:
+                    d.write_text(args.path, args.text)
+        elif args.cmd == 'put':
+            d.put(args.src, args.dest)
+        elif args.cmd == 'rm':
+            if not d.delete(args.path):
+                print('rm failed', file=sys.stderr); sys.exit(1)
 
 
 if __name__ == '__main__':

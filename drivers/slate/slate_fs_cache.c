@@ -221,11 +221,26 @@ char *de_fs_read_text_alloc(const char *path, int *out_len) {
     return buf;
 }
 
+static char *de_read_entire_file(const char *path, uint32_t max_bytes, uint32_t *out_len);
+
 bool de_safe_write_text(const char *path, const char *text) {
     if (!path || !text) return false;
+    size_t tlen = strlen(text);
+    struct ipo_inode st;
+    if (ipo_fs_stat(path, &st) && (st.mode & IPO_INODE_TYPE_DIR) == 0 && (size_t)st.size == tlen) {
+        if (tlen == 0u) return true;
+        if (tlen <= 262144u) {
+            uint32_t rlen = 0u;
+            char *cur = de_read_entire_file(path, 262144u, &rlen);
+            if (cur) {
+                bool same = ((size_t)rlen == tlen && memcmp(cur, text, tlen) == 0);
+                kfree(cur);
+                if (same) return true;
+            }
+        }
+    }
     char *tmp = de_str_fmt("%s.tmp", path);
     if (!tmp) return false;
-    struct ipo_inode st;
     if (ipo_fs_stat(tmp, &st)) {
         (void)ipo_fs_delete(tmp);
     }

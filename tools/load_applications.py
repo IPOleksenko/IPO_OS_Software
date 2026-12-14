@@ -19,14 +19,31 @@ from disk_editor import DiskImage, DiskError
 
 
 def safe_mkdir(disk, path):
-    existing = disk.path_resolve(path)
-    if existing >= 0:
-        inode = disk.read_inode(existing)
-        if inode['mode'] & 1:
-            return
-        if not disk.delete(path):
-            raise DiskError(f"path exists and is not a directory: {path}")
-    disk.mkdir(path)
+    parts = disk.split_escaped_path(path)
+    if not parts:
+        return
+    cur_ino = 1
+    cur_path = ""
+    for comp in parts:
+        parent_ino = cur_ino
+        cur_path = f"{cur_path}/{comp}"
+        ent = disk.find_entry(parent_ino, comp)
+        if ent:
+            existing = ent['inode']
+            inode = disk.read_inode(existing)
+            if inode['mode'] & 1:
+                if not disk.dir_is_valid(existing):
+                    print(f"Repairing corrupted directory on disk: {cur_path}")
+                    disk.repair_dir(existing, parent_ino)
+                cur_ino = existing
+                continue
+            if not disk.delete(cur_path):
+                raise DiskError(f"path exists and is not a directory: {cur_path}")
+        disk.mkdir(cur_path)
+        ent = disk.find_entry(parent_ino, comp)
+        if not ent:
+            raise DiskError(f"failed to resolve created directory: {cur_path}")
+        cur_ino = ent['inode']
 
 
 def safe_put(disk, src_path, dest_path):
@@ -145,6 +162,31 @@ def load_applications_to_disk(
             f"so IPO_OS formats IPO_FS on startup."
         )
 
+    try:
+        _populate_disk_contents(
+            disk=disk,
+            image=image,
+            project_root=project_root,
+            apps_dir=apps_dir,
+            toolchain_dir=toolchain_dir,
+            fonts_dir=fonts_dir,
+            with_firefox=with_firefox,
+        )
+    finally:
+        disk.close()
+    print(f"✓ Successfully populated IPO_OS filesystem image: {image}")
+    return 0
+
+
+def _populate_disk_contents(
+    disk: DiskImage,
+    image: Path,
+    project_root: Path,
+    apps_dir: Path,
+    toolchain_dir: Path,
+    fonts_dir: Path,
+    with_firefox: bool | None,
+) -> None:
     # Mandatory OS system directories
     safe_mkdir(disk, "/applications")
     safe_mkdir(disk, "/drivers")
@@ -408,10 +450,6 @@ def load_applications_to_disk(
             f"Note: Skipping Firefox rootfs (~300MB) because {image.name} is < 384MB; "
             "use DISK_SIZE_MB=2048 (or >= 512MB) or --with-firefox to bundle /applications/ff."
         )
-
-    disk.close()
-    print(f"✓ Successfully populated IPO_OS filesystem image: {image}")
-    return 0
 
 
 def main():

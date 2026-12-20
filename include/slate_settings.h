@@ -52,7 +52,7 @@ typedef struct {
     uint32_t version;
     uint32_t struct_size;
     uint32_t owner_pid;      /* 0 for Ring-0 driver, PID for userland */
-    char     tab_id[32];     /* Unique stable id, e.g. "drv.touchpad" */
+    char     tab_id[32];     /* Unique stable id, e.g. "drv.rtl8139" */
     char     title[32];      /* Localized/display tab title in Settings sidebar */
     char     subtitle[64];   /* Short header description */
     slate_setting_change_fn_t  on_change;

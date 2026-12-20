@@ -1,0 +1,4 @@
+#name: Toad
+#desc: Two-phase oscillator (period 2)
+.OOO
+OOO.

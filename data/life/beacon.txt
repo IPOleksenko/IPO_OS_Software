@@ -1,0 +1,6 @@
+#name: Beacon
+#desc: Corner blocks oscillator (p2)
+OO..
+OO..
+..OO
+..OO

@@ -1,0 +1,5 @@
+#name: Glider
+#desc: Diagonal spaceship (period 4)
+.O.
+..O
+OOO

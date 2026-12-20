@@ -5,7 +5,7 @@
 .PHONY: applications clean-applications
 
 APPS_SRCS_RAW    := $(shell find $(APPS_DIR) -maxdepth 2 -name "*.c" -type f)
-GENERIC_APP_SRCS := $(filter-out $(APPS_DIR)/common/% $(APPS_DIR)/tcc/% $(APPS_DIR)/lua/% $(APPS_DIR)/micropython/% $(APPS_DIR)/nasm/% $(APPS_DIR)/doom/% $(APPS_DIR)/wolf3d/% $(APPS_DIR)/quake/% $(APPS_DIR)/git/% $(APPS_DIR)/pacman/% $(APPS_DIR)/donkey_kong/% $(APPS_DIR)/pokered/% $(APPS_DIR)/tetris/% $(APPS_DIR)/mario/% $(APPS_DIR)/zelda/% $(APPS_DIR)/invaders/% $(APPS_DIR)/spacewar/% $(APPS_DIR)/pong/% $(APPS_DIR)/snake/% $(APPS_DIR)/minesweeper/% $(APPS_DIR)/maze/% $(APPS_DIR)/paint/% $(APPS_DIR)/player/% $(APPS_DIR)/videoedit/% $(APPS_DIR)/audioedit/% $(APPS_DIR)/binfmt/% $(APPS_DIR)/elf_loader/% $(APPS_DIR)/elf64_loader/% $(APPS_DIR)/SENSE-The-Game/% $(APPS_DIR)/ashen_realms/%, $(APPS_SRCS_RAW))
+GENERIC_APP_SRCS := $(filter-out $(APPS_DIR)/common/% $(APPS_DIR)/tcc/% $(APPS_DIR)/lua/% $(APPS_DIR)/micropython/% $(APPS_DIR)/nasm/% $(APPS_DIR)/doom/% $(APPS_DIR)/wolf3d/% $(APPS_DIR)/quake/% $(APPS_DIR)/git/% $(APPS_DIR)/pacman/% $(APPS_DIR)/donkey_kong/% $(APPS_DIR)/pokered/% $(APPS_DIR)/tetris/% $(APPS_DIR)/mario/% $(APPS_DIR)/zelda/% $(APPS_DIR)/invaders/% $(APPS_DIR)/spacewar/% $(APPS_DIR)/pong/% $(APPS_DIR)/snake/% $(APPS_DIR)/minesweeper/% $(APPS_DIR)/maze/% $(APPS_DIR)/life/% $(APPS_DIR)/paint/% $(APPS_DIR)/player/% $(APPS_DIR)/videoedit/% $(APPS_DIR)/audioedit/% $(APPS_DIR)/binfmt/% $(APPS_DIR)/elf_loader/% $(APPS_DIR)/elf64_loader/% $(APPS_DIR)/SENSE-The-Game/% $(APPS_DIR)/ashen_realms/%, $(APPS_SRCS_RAW))
 include $(APPS_DIR)/ashen_realms/ashen.mk
 SENSE_PORT_DIR   := $(APPS_DIR)/SENSE-The-Game
 SENSE_UPSTREAM   := $(THIRD_PARTY_DIR)/SENSE-The-Game/app/src/main
@@ -30,6 +30,7 @@ APPS_BINS        := $(patsubst $(APPS_DIR)/%.c, $(APPS_BUILD)/%.bin, $(GENERIC_A
                     $(APPS_BUILD)/snake/snake.bin \
                     $(APPS_BUILD)/minesweeper/minesweeper.bin \
                     $(APPS_BUILD)/maze/maze.bin \
+                    $(APPS_BUILD)/life/life.bin \
                     $(APPS_BUILD)/paint/paint.bin \
                     $(APPS_BUILD)/player/player.bin \
                     $(APPS_BUILD)/videoedit/videoedit.bin \
@@ -57,7 +58,7 @@ FF_RUNTIME_STAMP := $(APPS_BUILD)/firefox/firefox_runtime.stamp
 
 applications: lib $(APPS_BINS) $(FF_RUNTIME_STAMP)
 
-.PHONY: git git-force pacman pacman-force donkey_kong donkey_kong-force pokered pokered-force tetris tetris-force mario mario-force zelda zelda-force invaders invaders-force spacewar spacewar-force pong pong-force snake snake-force minesweeper minesweeper-force maze maze-force paint player videoedit audioedit wolf3d wolf3d-force quake quake-force
+.PHONY: git git-force pacman pacman-force donkey_kong donkey_kong-force pokered pokered-force tetris tetris-force mario mario-force zelda zelda-force invaders invaders-force spacewar spacewar-force pong pong-force snake snake-force minesweeper minesweeper-force maze maze-force life life-force paint player videoedit audioedit wolf3d wolf3d-force quake quake-force
 
 ifneq ($(wildcard $(FF_TC_CC)),)
 $(FF_WAYLAND_SO): $(FF_WAYLAND_DIR)/ipo_wayland.c $(FF_WAYLAND_DIR)/xdg-shell-protocol.c $(FF_WAYLAND_DIR)/ipo_xkb_us.h $(FF_WAYLAND_DIR)/xdg-shell-server-protocol.h
@@ -144,6 +145,13 @@ maze-force:
 
 $(APPS_BUILD)/maze/maze.bin: maze-force $(USER_CRT0) $(USER_LIBC_A) $(USER_LIBM_A) $(APP_LIB_A)
 	$(MAKE) -C $(APPS_DIR)/maze maze
+
+life: lib $(APPS_BUILD)/life/life.bin
+
+life-force:
+
+$(APPS_BUILD)/life/life.bin: life-force $(USER_CRT0) $(USER_LIBC_A) $(USER_LIBM_A) $(APP_LIB_A)
+	$(MAKE) -C $(APPS_DIR)/life life
 
 # ------------------------------------------------------------------------------
 # IPO_OS Creative & Media Studio Suite (paint, player, videoedit, audioedit)

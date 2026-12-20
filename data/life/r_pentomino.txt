@@ -1,0 +1,5 @@
+#name: R-pentomino
+#desc: Famous methuselah (1103 gens)
+.OO
+OO.
+.O.

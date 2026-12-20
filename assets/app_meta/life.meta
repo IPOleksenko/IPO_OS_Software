@@ -1,0 +1,6 @@
+name=Game of Life
+desc=Conway Game of Life with text presets and infinite/finite board
+exec=/applications/life
+icon=/system/icons/life.ico
+category=games
+type=gui

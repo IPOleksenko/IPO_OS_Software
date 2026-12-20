@@ -1,0 +1,6 @@
+#name: LWSS
+#desc: Lightweight spaceship (p4)
+.O..O
+O....
+O...O
+OOOO.

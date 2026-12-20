@@ -23,9 +23,6 @@ DRV_APP_ENTRY_O := $(DRIVERS_BUILD_DIR)/driver_app_entry.o
 DRV_APP_STUB_O  := $(DRIVERS_BUILD_DIR)/driver_app_stub.o
 
 DRIVERS_TARGETS := \
-	$(DRIVERS_BUILD_DIR)/touchpad \
-	$(DRIVERS_BUILD_DIR)/gamepad \
-	$(DRIVERS_BUILD_DIR)/microphone \
 	$(DRIVERS_BUILD_DIR)/midi \
 	$(DRIVERS_BUILD_DIR)/rtl8139 \
 	$(DRIVERS_BUILD_DIR)/custom_proto \
@@ -97,10 +94,7 @@ $(DRIVERS_BUILD_DIR)/$(1): $(DRV_APP_ENTRY_O) $(DRV_APP_STUB_O) $(DRIVERS_BUILD_
 	echo "[drivers] ✓ Created executable driver app: $$@ ($$SIZE bytes)"
 endef
 
-$(eval $(call KMD_RULE,touchpad,"IPO_OS Multi-Touch Touchpad Driver"))
-$(eval $(call KMD_RULE,gamepad,"IPO_OS Gamepad Controller Driver"))
 $(eval $(call KMD_RULE,midi,"IPO_OS MIDI and Hardware Instrument Driver"))
-$(eval $(call KMD_RULE,microphone,"IPO_OS Hardware Microphone Driver"))
 $(eval $(call KMD_RULE,custom_proto,"IPO-XMesh Custom Experimental Protocol Extension"))
 $(eval $(call KMD_RULE,ashen_sys,"Ashen Realms High-Res Timer and Telemetry Extension"))
 

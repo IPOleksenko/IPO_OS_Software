@@ -399,6 +399,18 @@ def _paint_icon(name: str, canvas_sz: int = 256) -> Image.Image:
         d.ellipse([58, 58, 84, 84], fill=_rgba("#4CE88A"))
         d.ellipse([172, 172, 198, 198], fill=_rgba("#FFD242"))
 
+    elif name == "life":
+        _badge_plate(img, "#0F2A26", "#071614", "#48E8B0", 42)
+        for g in range(52, 206, 30):
+            d.line([(g, 46), (g, 210)], fill=_rgba("#1B4740"), width=3)
+            d.line([(46, g), (210, g)], fill=_rgba("#1B4740"), width=3)
+        # Classic glider + accent cells
+        alive = [(2, 1), (3, 2), (1, 3), (2, 3), (3, 3), (0, 0), (4, 4)]
+        for gx, gy in alive:
+            x0, y0 = 54 + gx * 30, 54 + gy * 30
+            col = "#5CFFBA" if (gx, gy) in ((2, 1), (3, 2), (1, 3), (2, 3), (3, 3)) else "#2EA88A"
+            _rrect(d, x0, y0, x0 + 26, y0 + 26, 6, col, "#C8FFEE", 2)
+
     elif name == "invaders":
         _badge_plate(img, "#141028", "#0A0716", "#76FF6A", 42)
         pix = [
@@ -559,16 +571,6 @@ def _paint_icon(name: str, canvas_sz: int = 256) -> Image.Image:
         d.ellipse([128, 72, 168, 112], fill=_rgba("#FFFFFF"))
         d.ellipse([186, 40, 218, 72], fill=_rgba("#9AB8FF"))
 
-    elif name == "microphone":
-        _badge_plate(img, "#243050", "#11182C", "#4EE8C2", 44)
-        # Studio condenser mic capsule + stand + live wave arcs
-        _rrect(d, 100, 48, 156, 134, 28, "#D8E4F8", "#78B8FF", 5)
-        for gy in (70, 86, 102):
-            d.line([(106, gy), (150, gy)], fill=_rgba("#4A6A98"), width=4)
-        d.arc([82, 82, 174, 158], start=0, end=180, fill=_rgba("#4EE8C2"), width=10)
-        d.line([(128, 158), (128, 198)], fill=_rgba("#DCE8F8"), width=10)
-        d.line([(92, 198), (164, 198)], fill=_rgba("#4EE8C2"), width=10)
-
     elif name == "midi":
         _badge_plate(img, "#2E204E", "#150D2A", "#F0A842", 44)
         d.ellipse([54, 54, 202, 202], fill=_rgba("#1E2840"), outline=_rgba("#F0A842"), width=7)
@@ -577,12 +579,10 @@ def _paint_icon(name: str, canvas_sz: int = 256) -> Image.Image:
         d.rectangle([116, 166, 140, 194], fill=_rgba("#58E0FF"))
 
     # ---------------- Specific Kernel Drivers ----------------
-    elif name in ("rtl8139", "net", "touchpad", "gamepad", "custom_proto", "ashen_sys", "posix", "slate"):
+    elif name in ("rtl8139", "net", "custom_proto", "ashen_sys", "posix", "slate"):
         d_styles = {
             "rtl8139":      ("#143B46", "#0B1E26", "#4CE0F0", "ETH"),
             "net":          ("#12364E", "#0A1C2B", "#52D0FF", "NET"),
-            "touchpad":     ("#1E364D", "#101E2E", "#62B8FF", "TP"),
-            "gamepad":      ("#2E2858", "#161232", "#9A88FF", "GP"),
             "custom_proto": ("#36284A", "#1C1228", "#CA88FF", "XM"),
             "ashen_sys":    ("#46241C", "#22100B", "#FF8648", "AS"),
             "posix":        ("#203D34", "#0E201A", "#56E0A8", "API"),
@@ -655,7 +655,7 @@ ALL_GENERATED_ICONS = [
     "paint", "player", "videoedit", "audioedit", "edit",
     # Games
     "doom", "quake", "wolf3d", "mario", "zelda", "pokered", "pacman",
-    "tetris", "snake", "pong", "minesweeper", "maze", "invaders",
+    "tetris", "snake", "pong", "minesweeper", "maze", "life", "invaders",
     "spacewar", "donkey_kong", "ashen_realms",
     # Browser / 3D / Utilities / System apps
     "firefox", "git", "gl_cube", "gl_gears", "gl_teapot", "sdk_3d_audio_demo",
@@ -666,7 +666,7 @@ ALL_GENERATED_ICONS = [
     "tcc", "gcc", "gxx", "ld", "as", "ar", "ranlib",
     "objcopy", "objdump", "readelf", "nm", "strip", "lua", "luac",
     # Specific kernel drivers
-    "rtl8139", "net", "touchpad", "gamepad", "microphone", "midi", "custom_proto", "ashen_sys", "posix", "slate",
+    "rtl8139", "net", "midi", "custom_proto", "ashen_sys", "posix", "slate",
 ]
 
 

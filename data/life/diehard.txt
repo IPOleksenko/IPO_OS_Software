@@ -1,0 +1,5 @@
+#name: Diehard
+#desc: Vanishes after 130 gens
+......O.
+OO......
+.O...OOO

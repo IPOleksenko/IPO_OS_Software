@@ -33,7 +33,7 @@ make all
   ```bash
   make lib
   ```
-- **Loadable kernel drivers only** (`build/drivers/` — executable `.kmd` wrappers and modules: `touchpad`, `gamepad`, `rtl8139` [RTL8139/E1000/VirtIO-Net + TCP/IP stack], `custom_proto`):
+- **Loadable kernel drivers only** (`build/drivers/` — executable `.kmd` wrappers and modules: `rtl8139` [RTL8139/E1000/VirtIO-Net + TCP/IP stack], `midi`, `custom_proto`, `ashen_sys`, `posix`, `slate`):
   ```bash
   make drivers
   ```

@@ -373,12 +373,12 @@ static void fs_clipboard_paste(void) {
  * Explorer Drawing & Interaction (List / Icon Grid, Quick Access, Filter, D&D)
  * ============================================================================ */
 
-static const char *const s_places_lbl[9] = {
-    "Home", "Desktop", "Documents", "Downloads", "Pictures", "Apps", "System", "Drivers", "Root /"
+static const char *const s_places_lbl[10] = {
+    "Home", "Desktop", "Documents", "Downloads", "Pictures", "Apps", "System", "KMods", "Drivers", "Root /"
 };
-static const char *const s_places_dir[9] = {
+static const char *const s_places_dir[10] = {
     "/home/user", "/home/user/Desktop", "/home/user/Documents", "/home/user/Downloads",
-    "/home/user/Pictures", "/applications", "/system", "/drivers", "/"
+    "/home/user/Pictures", "/applications", "/system", "/kmods", "/drivers", "/"
 };
 
 void de_fs_draw(const de_win_t *w, bool focused, int cx0, int cy0, int cx1, int cy1) {
@@ -494,7 +494,7 @@ void de_fs_draw(const de_win_t *w, bool focused, int cx0, int cy0, int cx1, int 
     de_draw_rect_clip(bx, body_y, side_w, body_h, T_COL(sidebar_bg), cx0, cy0, cx1, cy1);
     de_draw_rect_clip(bx + side_w, body_y, 1, body_h, T_COL(win_border), cx0, cy0, cx1, cy1);
     de_draw_text_clip(bx + 10, body_y + 8, "QUICK ACCESS", T_COL(text_muted), 1, cx0, cy0, cx1, cy1);
-    for (int i = 0; i < 9; i++) {
+    for (int i = 0; i < 10; i++) {
         int ry = body_y + 28 + i * 25;
         if (ry + 24 > body_y + body_h - 46) break;
         bool active = (strcmp(DE_S(g_de.fs_cwd), s_places_dir[i]) == 0);
@@ -502,7 +502,7 @@ void de_fs_draw(const de_win_t *w, bool focused, int cx0, int cy0, int cx1, int 
             de_draw_round_rect_clip(bx + 6, ry, side_w - 12, 22, T_COL(btn_active), T_COL(accent), cx0, cy0, cx1, cy1);
         }
         de_draw_icon16_clip(bx + 10, ry + 3,
-                            (i == 6) ? DE_ICON_CONFIG : (i == 7 ? DE_ICON_DRV : (i == 5 ? DE_ICON_FILES : DE_ICON_DIR)),
+                            (i == 6) ? DE_ICON_CONFIG : ((i == 7 || i == 8) ? DE_ICON_DRV : (i == 5 ? DE_ICON_FILES : DE_ICON_DIR)),
                             cx0, cy0, cx1, cy1);
         de_draw_text_maxw_clip(bx + 30, ry + 4, side_w - 36, s_places_lbl[i],
                                active ? T_COL(text) : T_COL(text_dim), 1, cx0, cy0, cx1, cy1);
@@ -755,7 +755,7 @@ bool de_fs_on_mouse(int rx, int ry, bool left_pressed, bool right_pressed, int w
     /* Quick Access Sidebar clicks */
     if (left_pressed && rx < side_w && ry >= body_y + 28) {
         int idx = (ry - (body_y + 28)) / 25;
-        if (idx >= 0 && idx < 9) de_fs_open_dir_push(s_places_dir[idx], true);
+        if (idx >= 0 && idx < 10) de_fs_open_dir_push(s_places_dir[idx], true);
         return true;
     }
 

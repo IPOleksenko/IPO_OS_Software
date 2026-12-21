@@ -1,10 +1,7 @@
 # IPO_OS Autorun Script
 
-/drivers/rtl8139
-/drivers/midi
-/drivers/ashen_sys
-/drivers/posix
+/kmods/rtl8139
+/kmods/posix
 /applications/binfmt
 
-/drivers/slate
-
+/kmods/slate

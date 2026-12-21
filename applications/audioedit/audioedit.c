@@ -3,6 +3,7 @@
 #include "aedit_midi.h"
 #include <ipo/mic.h>
 #include <ipo/midi.h>
+#include <syscall.h>
 
 #include <math.h>
 #include <stdio.h>
@@ -1066,6 +1067,27 @@ static void record_pcm_chunk(aedit_app_t *ae, const float *hw_lr, size_t frames)
     }
 }
 
+static bool s_started_midi = false;
+
+static void stop_midi_driver(void) {
+    if (s_started_midi) {
+        (void)ipo_driver_unregister("midi");
+        s_started_midi = false;
+    }
+}
+
+static void ensure_midi_driver(ipo_midi_info_t *out_info) {
+    if (ipo_midi_get_info(out_info) == 0) {
+        return;
+    }
+    char *margv[2] = { "/drivers/midi", NULL };
+    int pid = ipo_exec("/drivers/midi", 1, margv);
+    if (pid >= 0 && ipo_midi_get_info(out_info) == 0) {
+        s_started_midi = true;
+        atexit(stop_midi_driver);
+    }
+}
+
 int main(int argc, char **argv) {
     ui_loc_load();
     ipo_app_win_t *a = ui_win_create(UI_TR("aedit.win", "WaveCraft - Audio & EQ Studio"), 960, 560);
@@ -1086,7 +1108,7 @@ int main(int argc, char **argv) {
     }
     aedit_synth_init(&ae->synth, 44100u);
     aedit_udp_midi_open(&ae->udp_midi, 5004u);
-    (void)ipo_midi_get_info(&ae->midi_info);
+    ensure_midi_driver(&ae->midi_info);
     ae->midi_cursor = ae->midi_info.rx_events;
 
     if (argc >= 2 && argv[1] && argv[1][0]) {
@@ -1402,6 +1424,7 @@ int main(int argc, char **argv) {
     if (ae->recording) stop_record(ae);
     aedit_close_monitor(ae);
     aedit_udp_midi_close(&ae->udp_midi);
+    stop_midi_driver();
     free(ae->midi_notes);
     free(ae->cur_path);
     ipo_aud_buf_free(&ae->buf);

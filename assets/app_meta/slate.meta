@@ -1,6 +1,6 @@
 name=Slate Desktop Shell
 desc=Graphical desktop shell and window compositor
-exec=/drivers/slate
+exec=/kmods/slate
 icon=/system/icons/slate.ico
-category=drivers
-type=driver
+category=kmods
+type=kmod

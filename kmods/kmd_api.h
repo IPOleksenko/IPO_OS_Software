@@ -34,6 +34,19 @@ typedef struct driver {
 #define DRIVER_FLAG_ACTIVE          (1u << 2)
 #define DRIVER_FLAG_CONTINUOUS_TICK (1u << 3)
 
+#define KMOD_HOOK_CONTINUOUS_TICK   (1u << 0)
+
+typedef struct kmod_hooks {
+    char       *name;
+    uint32_t    mod_id;
+    uint32_t    flags;
+    void      (*on_tick)(void);
+    bool      (*on_key)(uint8_t scancode, bool is_break);
+    int       (*on_command)(const char *cmd, int argc, char **argv);
+    char      (*on_char_output)(char c);
+    struct kmod_hooks *next;
+} kmod_hooks_t;
+
 typedef struct {
     const char *name;
     uint16_t    bus_type;
@@ -150,6 +163,8 @@ typedef void (*irq_handler_fn_t)(uint8_t irq, void *ctx);
 extern int      driver_register(driver_t *drv);
 extern int      driver_unregister(const char *name);
 extern int      driver_unregister_force(const char *name);
+extern int      kmod_register_hooks(const kmod_hooks_t *hooks);
+extern int      kmod_unregister_hooks(const char *name);
 
 extern uint32_t ipo_input_dev_register(const ipo_input_dev_desc_t *desc, uint32_t owner_pid);
 extern int      ipo_input_dev_unregister(uint32_t dev_id, uint32_t caller_pid);

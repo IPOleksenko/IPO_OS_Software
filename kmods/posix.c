@@ -5798,9 +5798,9 @@ static void posix_on_tick(void) {
     }
 }
 
-static driver_t s_posix_drv = {
-    .name = "posix",
-    .flags = DRIVER_FLAG_CONTINUOUS_TICK,
+static kmod_hooks_t s_posix_hooks = {
+    .name    = "posix",
+    .flags   = KMOD_HOOK_CONTINUOUS_TICK,
     .on_tick = posix_on_tick,
 };
 
@@ -5862,7 +5862,7 @@ int kmd_main_init(void) {
         posix_patch_idt64_table(ipo_idt_table64, s_ist3_ready);
     }
     s_idt_patched = true;
-    driver_register(&s_posix_drv);
+    kmod_register_hooks(&s_posix_hooks);
 
     ipo_register_syscall(IPO_SYSCALL_POSIX_ENTER64, (void *)&syscall_posix_enter64);
 
@@ -5876,6 +5876,7 @@ int kmd_main_init(void) {
 }
 
 int kmd_main_cleanup(void) {
+    kmod_unregister_hooks("posix");
     ipo_unregister_syscall(IPO_SYSCALL_POSIX_ENTER64);
     serial_printf("[posix.kmd] Unloaded.\n");
     return 0;

@@ -1,6 +1,6 @@
 name=RTL8139 Ethernet Driver
 desc=Network card packet and link driver
-exec=/drivers/rtl8139
+exec=/kmods/rtl8139
 icon=/system/icons/rtl8139.ico
-category=drivers
-type=driver
+category=kmods
+type=kmod

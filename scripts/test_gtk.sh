@@ -6,7 +6,7 @@ ROOT="/home/ipoleksenko/Project/IPO_OS_Software"
 DISK="/home/ipoleksenko/Project/IPO_OS/build/disks/disk.img"
 WIN_ART="/mnt/c/Users/IPOleksenko/.gemini/antigravity/brain/1f44c883-da47-41f8-b4ac-bfb4fb028287"
 
-cp /mnt/d/Projects/Project/IPO_OS_Software/drivers/posix.c "$ROOT/drivers/posix.c"
+cp /mnt/d/Projects/Project/IPO_OS_Software/kmods/posix.c "$ROOT/kmods/posix.c"
 cp /mnt/d/Projects/Project/IPO_OS_Software/ports/ipo_wayland/ipo_wayland.c "$ROOT/ports/ipo_wayland/ipo_wayland.c"
 
 cd "$ROOT"
@@ -20,7 +20,7 @@ $CC -shared -fPIC -O2 -I"$PREFIX/include" ipo_wayland.c xdg-shell-protocol.c \
 $STRIP --strip-unneeded "$PREFIX/lib/libipo_wayland_host.so"
 
 # Upload updated posix driver, libipo_wayland_host.so, and XKB data
-python3 "$ROOT/tools/disk_editor.py" -i "$DISK" put "$ROOT/build/drivers/posix" /drivers/posix
+python3 "$ROOT/tools/disk_editor.py" -i "$DISK" put "$ROOT/build/kmods/posix" /kmods/posix
 python3 "$ROOT/tools/disk_editor.py" -i "$DISK" put "$PREFIX/lib/libipo_wayland_host.so" /usr/lib/libipo_wayland_host.so
 
 if [ "${UPLOAD_XKB:-0}" = "1" ]; then

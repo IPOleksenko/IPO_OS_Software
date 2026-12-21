@@ -187,11 +187,9 @@ static int xmesh_on_command(const char *cmd, int argc, char **argv) {
     return 0;
 }
 
-static driver_t s_xmesh_drv = {
-    .name        = "custom_proto",
-    .description = "IPO-XMesh Custom Non-IP Protocol Extension (EtherType 0x88B5)",
-    .flags       = DRIVER_FLAG_KERNEL | DRIVER_FLAG_ACTIVE,
-    .on_command  = xmesh_on_command,
+static kmod_hooks_t s_xmesh_hooks = {
+    .name       = "custom_proto",
+    .on_command = xmesh_on_command,
 };
 
 int kmd_main_init(void) {
@@ -211,7 +209,7 @@ int kmd_main_init(void) {
     edesc.invoke = xmesh_ext_invoke;
     s_xmesh_ext_id = ipo_ext_register(&edesc, 0u);
 
-    driver_register(&s_xmesh_drv);
+    kmod_register_hooks(&s_xmesh_hooks);
     printf("[custom_proto.kmd] Loaded IPO-XMesh custom protocol (ext_id=%u, chan_id=%u)\n",
            s_xmesh_ext_id, s_xmesh_chan_id);
     return 0;
@@ -231,7 +229,7 @@ int kmd_main_cleanup(void) {
         s_last_rx_msg = NULL;
         s_last_rx_cap = 0u;
     }
-    driver_unregister_force("custom_proto");
+    kmod_unregister_hooks("custom_proto");
     printf("[custom_proto.kmd] Unloaded IPO-XMesh custom protocol extension.\n");
     return 0;
 }

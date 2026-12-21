@@ -12,10 +12,10 @@ PY311="/home/ipoleksenko/.local/share/uv/python/cpython-3.11.18-linux-x86_64-gnu
 
 if [ -d "/mnt/d/Projects/Project/IPO_OS_Software" ] && [ "$ROOT" != "/mnt/d/Projects/Project/IPO_OS_Software" ]; then
   WIN_ROOT="/mnt/d/Projects/Project/IPO_OS_Software"
-  cp "$WIN_ROOT/drivers/posix.c" "$ROOT/drivers/posix.c"
-  sed -i 's/\r$//' "$ROOT/drivers/posix.c"
-  cp "$WIN_ROOT/drivers/posix_asm.asm" "$ROOT/drivers/posix_asm.asm"
-  sed -i 's/\r$//' "$ROOT/drivers/posix_asm.asm"
+  cp "$WIN_ROOT/kmods/posix.c" "$ROOT/kmods/posix.c"
+  sed -i 's/\r$//' "$ROOT/kmods/posix.c"
+  cp "$WIN_ROOT/kmods/posix_asm.asm" "$ROOT/kmods/posix_asm.asm"
+  sed -i 's/\r$//' "$ROOT/kmods/posix_asm.asm"
   cp "$WIN_ROOT/ports/ipo_wayland/ipo_wayland.c" "$ROOT/ports/ipo_wayland/ipo_wayland.c"
   sed -i 's/\r$//' "$ROOT/ports/ipo_wayland/ipo_wayland.c"
   if [ -f "$WIN_ROOT/ports/ipo_wayland/ipo_xkb_us.h" ]; then
@@ -188,7 +188,7 @@ if [ ! -f "$DISK" ] || [ "${REBUILD_DISK:-0}" = "1" ]; then
 fi
 
 echo "[stage_firefox] Uploading updated posix driver and firefox launcher..."
-python3 "$ROOT/tools/disk_editor.py" -i "$DISK" put "$ROOT/build/drivers/posix" /drivers/posix
+python3 "$ROOT/tools/disk_editor.py" -i "$DISK" put "$ROOT/build/kmods/posix" /kmods/posix
 if [ -f "$ROOT/build/applications/firefox/firefox.bin" ]; then
   python3 "$ROOT/tools/disk_editor.py" -i "$DISK" put "$ROOT/build/applications/firefox/firefox.bin" /applications/firefox
 fi

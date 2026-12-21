@@ -1,6 +1,6 @@
 name=Ashen Engine Module
 desc=Low-latency multiplayer sync support module
-exec=/drivers/ashen_sys
+exec=/kmods/ashen_sys
 icon=/system/icons/ashen_sys.ico
-category=drivers
-type=driver
+category=kmods
+type=kmod

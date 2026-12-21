@@ -518,7 +518,9 @@ uint8_t de_classify_icon(const char *full_path, bool is_dir) {
     const de_builtin_spec_t *bs = find_builtin_spec(full_path);
     if (bs) return bs->ico;
     if (is_dir) return DE_ICON_DIR;
-    if (strncmp(full_path, "/drivers/", 9) == 0 || de_ends_with_ci(full_path, ".kmd")) {
+    if (strncmp(full_path, "/kmods/", 7) == 0 ||
+        strncmp(full_path, "/drivers/", 9) == 0 ||
+        de_ends_with_ci(full_path, ".kmd")) {
         return DE_ICON_DRV;
     }
     uint8_t ek = classify_ext_icon(full_path);
@@ -624,6 +626,12 @@ void de_classify_file_magic(const char *full_path, bool is_dir, uint32_t file_si
         *out_ftype = DE_FTYPE_BINFMT;
         de_strlcpy(out_lbl, "Script/Exec", lbl_cap);
         *out_icon = DE_ICON_APP;
+        return;
+    }
+    if (strncmp(full_path, "/kmods/", 7) == 0 && !de_ends_with_ci(full_path, ".txt")) {
+        *out_ftype = DE_FTYPE_DRV;
+        de_strlcpy(out_lbl, "Kernel Module", lbl_cap);
+        *out_icon = DE_ICON_DRV;
         return;
     }
     if (strncmp(full_path, "/drivers/", 9) == 0 && !de_ends_with_ci(full_path, ".txt")) {
@@ -1062,7 +1070,7 @@ static void build_norm_stem(const char *base, char *out, size_t cap,
 
 static bool is_shared_root_dir(const char *dir) {
     static const char *const k_shared[] = {
-        "/", "/applications", "/apps", "/drivers", "/system", "/system/meta",
+        "/", "/applications", "/apps", "/kmods", "/drivers", "/system", "/system/meta",
         "/home", "/home/user", "/home/user/Desktop", "/home/user/Documents",
         "/home/user/Downloads", "/home/user/Pictures", "/home/user/Music",
         "/home/user/Videos", "/saves"
@@ -2960,10 +2968,12 @@ static uint8_t classify_app_category(const char *path, const char *cat_str) {
         if (de_strcasestr(cat_str, "game")) return DE_CAT_GAMES;
         if (de_strcasestr(cat_str, "dev")) return DE_CAT_DEV;
         if (de_strcasestr(cat_str, "sys")) return DE_CAT_SYS;
-        if (de_strcasestr(cat_str, "drv") || de_strcasestr(cat_str, "driv")) return DE_CAT_DRV;
+        if (de_strcasestr(cat_str, "drv") || de_strcasestr(cat_str, "driv") || de_strcasestr(cat_str, "kmod")) return DE_CAT_DRV;
         if (de_strcasestr(cat_str, "tool") || de_strcasestr(cat_str, "acc")) return DE_CAT_TOOLS;
     }
-    if (strncmp(DE_S(path), "/drivers/", 9) == 0 || de_ends_with_ci(path, ".kmd")) return DE_CAT_DRV;
+    if (strncmp(DE_S(path), "/kmods/", 7) == 0 ||
+        strncmp(DE_S(path), "/drivers/", 9) == 0 ||
+        de_ends_with_ci(path, ".kmd")) return DE_CAT_DRV;
     if (strncmp(DE_S(path), "builtin:", 8) == 0) return DE_CAT_SYS;
     if (de_strcasestr(path, "/games/")) return DE_CAT_GAMES;
     return DE_CAT_TOOLS;
@@ -3101,7 +3111,7 @@ static void scan_app_directory(const char *dir, int depth_left) {
 static uint64_t s_cat_dirs_sig = 0ULL;
 
 static uint64_t compute_catalog_dirs_sig(void) {
-    static const char *const dirs[] = { "/applications", "/drivers", "/system/meta", "/home/user/Desktop" };
+    static const char *const dirs[] = { "/applications", "/kmods", "/drivers", "/system/meta", "/home/user/Desktop" };
     uint64_t h = 14695981039346656037ULL;
     for (size_t i = 0; i < sizeof(dirs) / sizeof(dirs[0]); i++) {
         int rlen = 0;
@@ -3172,6 +3182,7 @@ void de_catalog_scan_apps(bool force) {
 
     scan_app_directory(DE_META_DIR, 0);
     scan_app_directory("/applications", 2);
+    scan_app_directory("/kmods", 0);
     scan_app_directory("/drivers", 0);
     scan_app_directory("/home/user/Desktop", 0);
     scan_app_directory("/home/user/Downloads", 0);

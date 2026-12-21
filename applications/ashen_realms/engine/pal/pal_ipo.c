@@ -136,6 +136,7 @@ static int s_vid_h = 720;
 static uint32_t s_saved_hotkey_mode = IPO_HOTKEY_MODE_DEFAULT;
 static bool s_hotkey_saved = false;
 static bool s_atexit_registered = false;
+static bool s_ashen_sys_loaded_by_us = false;
 
 static bool s_key_down[PAL_KEY_COUNT];
 static bool s_ascii_down[128];
@@ -146,11 +147,32 @@ static uint32_t s_mouse_btns = 0u;
 static bool s_wm_saw_ext = false;
 static bool s_first_present_ok = false;
 
+static void unload_ashen_sys(void) {
+    if (s_ashen_sys_loaded_by_us) {
+        uint32_t args[1] = { (uint32_t)(uintptr_t)"ashen_sys" };
+        (void)ipo_syscall(IPO_SYSCALL_KMOD_UNLOAD, 1u, args);
+        s_ashen_sys_loaded_by_us = false;
+    }
+}
+
+static void ensure_ashen_sys_loaded(void) {
+    ashen_sysinfo_t info;
+    if (ipo_ashen_sysinfo(&info) == 0 && info.magic == ASHEN_SYS_ABI_MAGIC) {
+        return;
+    }
+    char *margv[2] = { "/kmods/ashen_sys", NULL };
+    (void)ipo_exec("/kmods/ashen_sys", 1, margv);
+    if (ipo_ashen_sysinfo(&info) == 0 && info.magic == ASHEN_SYS_ABI_MAGIC) {
+        s_ashen_sys_loaded_by_us = true;
+    }
+}
+
 static void restore_hotkeys(void) {
     if (s_hotkey_saved) {
         ipo_sys_input_set_hotkey_mode(s_saved_hotkey_mode);
         s_hotkey_saved = false;
     }
+    unload_ashen_sys();
 }
 
 bool pal_video_init(int pref_w, int pref_h, const char *title) {
@@ -167,6 +189,7 @@ bool pal_video_init(int pref_w, int pref_h, const char *title) {
         atexit(restore_hotkeys);
         s_atexit_registered = true;
     }
+    ensure_ashen_sys_loaded();
 
     /* Switch BGA hardware framebuffer to HD 32bpp BEFORE creating WM window so WM stays in HD */
     ipo_gfx_ensure_hd_mode((uint32_t)req_w, (uint32_t)req_h);

@@ -1,6 +1,6 @@
 name=Custom Protocol Driver
 desc=Extensible packet protocol kernel module
-exec=/drivers/custom_proto
+exec=/kmods/custom_proto
 icon=/system/icons/custom_proto.ico
-category=drivers
-type=driver
+category=kmods
+type=kmod

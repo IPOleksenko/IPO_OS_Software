@@ -12,6 +12,22 @@
 #include <net/socket.h>
 #include <kernel/driver.h>
 #include <kernel/device.h>
+
+#define KMOD_HOOK_CONTINUOUS_TICK (1u << 0)
+
+typedef struct kmod_hooks {
+    char       *name;
+    uint32_t    mod_id;
+    uint32_t    flags;
+    void      (*on_tick)(void);
+    bool      (*on_key)(uint8_t scancode, bool is_break);
+    int       (*on_command)(const char *cmd, int argc, char **argv);
+    char      (*on_char_output)(char c);
+    struct kmod_hooks *next;
+} kmod_hooks_t;
+
+extern int kmod_register_hooks(const kmod_hooks_t *hooks);
+extern int kmod_unregister_hooks(const char *name);
 #include <kernel/async.h>
 #include <kernel/ext.h>
 #include <memory/kmalloc.h>
@@ -43,7 +59,7 @@ uint32_t g_rtl8139_chan_id = 0u;
 static uint32_t s_rtl8139_ext_id = 0u;
 static uint32_t s_ipv6_ext_id = 0u;
 static uint32_t s_net_de_tab_id = 0u;
-static driver_t s_rtl8139_drv;
+static kmod_hooks_t s_rtl8139_hooks;
 
 static size_t sockaddr_min_len(const struct sockaddr *sa, socklen_t len) {
     if (!sa || len < sizeof(uint16_t)) return 0u;
@@ -946,7 +962,7 @@ static void update_pci_network_device_binding(bool attached) {
             curr->res.pci_bus == target_bus && curr->res.pci_slot == target_slt &&
             curr->res.pci_func == target_fn) {
             if (attached) {
-                device_set_driver(curr->id, nic_get_driver_name(), &s_rtl8139_drv);
+                device_set_driver(curr->id, nic_get_driver_name(), &s_rtl8139_hooks);
                 device_set_state(curr->id, DEVICE_STATE_ACTIVE);
             } else {
                 device_set_driver(curr->id, "", NULL);
@@ -1004,13 +1020,12 @@ int kmd_main_init(void) {
 
     register_net_syscalls();
 
-    memset(&s_rtl8139_drv, 0, sizeof(s_rtl8139_drv));
-    s_rtl8139_drv.name        = "rtl8139";
-    s_rtl8139_drv.description = "Multi-NIC PCI Driver (RTL8139/E1000/VirtIO-Net) + Dual-Stack IPv4/IPv6/UDP/TCP";
-    s_rtl8139_drv.flags       = DRIVER_FLAG_KERNEL | DRIVER_FLAG_ACTIVE | DRIVER_FLAG_CONTINUOUS_TICK;
-    s_rtl8139_drv.on_tick     = rtl8139_kmd_tick;
-    s_rtl8139_drv.on_command  = rtl8139_kmd_command;
-    driver_register(&s_rtl8139_drv);
+    memset(&s_rtl8139_hooks, 0, sizeof(s_rtl8139_hooks));
+    s_rtl8139_hooks.name       = "rtl8139";
+    s_rtl8139_hooks.flags      = KMOD_HOOK_CONTINUOUS_TICK;
+    s_rtl8139_hooks.on_tick    = rtl8139_kmd_tick;
+    s_rtl8139_hooks.on_command = rtl8139_kmd_command;
+    kmod_register_hooks(&s_rtl8139_hooks);
 
     if (rtl8139_is_present()) {
         update_pci_network_device_binding(true);
@@ -1046,7 +1061,7 @@ int kmd_main_cleanup(void) {
     }
 
     update_pci_network_device_binding(false);
-    driver_unregister_force("rtl8139");
+    kmod_unregister_hooks("rtl8139");
     net_shutdown();
 
     printf("[rtl8139.kmd] Unloaded dual-stack network driver & stack.\n");

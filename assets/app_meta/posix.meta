@@ -1,6 +1,6 @@
 name=System API Runtime
 desc=Standard C/file/thread runtime compatibility module
-exec=/drivers/posix
+exec=/kmods/posix
 icon=/system/icons/posix.ico
-category=drivers
-type=driver
+category=kmods
+type=kmod

@@ -160,12 +160,11 @@ static int ashen_sys_command(const char *cmd, int argc, char **argv) {
     return 0;
 }
 
-static driver_t s_ashen_sys_drv = {
-    .name        = "ashen_sys",
-    .description = "Ashen Realms High-Res Timer, Telemetry & Network Extension Driver",
-    .flags       = DRIVER_FLAG_KERNEL | DRIVER_FLAG_ACTIVE | DRIVER_FLAG_CONTINUOUS_TICK,
-    .on_tick     = ashen_sys_tick,
-    .on_command  = ashen_sys_command,
+static kmod_hooks_t s_ashen_sys_hooks = {
+    .name       = "ashen_sys",
+    .flags      = KMOD_HOOK_CONTINUOUS_TICK,
+    .on_tick    = ashen_sys_tick,
+    .on_command = ashen_sys_command,
 };
 
 int kmd_main_init(void) {
@@ -183,7 +182,7 @@ int kmd_main_init(void) {
     edesc.invoke      = ashen_ext_invoke;
     s_ext_id = ipo_ext_register(&edesc, 0u);
 
-    driver_register(&s_ashen_sys_drv);
+    kmod_register_hooks(&s_ashen_sys_hooks);
     printf("[ashen_sys.kmd] Loaded ABI v%u.%u (ext_id=%u, syscalls 0x1209/0x120A/0x2210/0x2211)\n",
            (unsigned int)(ASHEN_SYS_ABI_VERSION >> 16),
            (unsigned int)(ASHEN_SYS_ABI_VERSION & 0xFFFFu),
@@ -202,7 +201,7 @@ int kmd_main_cleanup(void) {
         s_ext_id = 0u;
     }
 
-    driver_unregister_force("ashen_sys");
+    kmod_unregister_hooks("ashen_sys");
     printf("[ashen_sys.kmd] Unloaded cleanly.\n");
     return 0;
 }

@@ -289,6 +289,8 @@ extern int dynmod_restore(uint32_t patch_id, uint32_t caller_pid);
 
 extern int driver_register(driver_t *drv);
 extern int driver_unregister(const char *name);
+extern int kmod_register_hooks(const kmod_hooks_t *hooks);
+extern int kmod_unregister_hooks(const char *name);
 extern uint32_t ipo_ext_register(const k_ipo_ext_desc_t *desc, uint32_t owner_pid);
 extern int ipo_ext_unregister(uint32_t ext_id, uint32_t caller_pid);
 extern int ipo_ext_call(const char *name, uint32_t op, uintptr_t a0, uintptr_t a1, uintptr_t a2, uintptr_t a3);

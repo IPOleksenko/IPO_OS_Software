@@ -1066,12 +1066,12 @@ static void handle_file_drop(int mx, int my) {
     const de_win_t *fw = &g_de.wins[DE_WIN_FILES];
     if (fw->open && !fw->minimized && mx >= fw->x && mx < fw->x + sw_fs + 2 &&
         my >= fw->y + th + 95 && my < fw->y + fw->h) {
-        static const char *const places[9] = {
+        static const char *const places[10] = {
             "/home/user", "/home/user/Desktop", "/home/user/Documents", "/home/user/Downloads",
-            "/home/user/Pictures", "/applications", "/system", "/drivers", "/"
+            "/home/user/Pictures", "/applications", "/system", "/kmods", "/drivers", "/"
         };
         int idx = (my - (fw->y + th + 95)) / 25;
-        if (idx >= 0 && idx < 9 && strcmp(DE_S(g_de.fs_cwd), places[idx]) != 0) {
+        if (idx >= 0 && idx < 10 && strcmp(DE_S(g_de.fs_cwd), places[idx]) != 0) {
             char *dst = de_join_path_alloc(places[idx], de_basename(g_de.drag_fs_path));
             if (dst) {
                 if (de_fs_copy_file(g_de.drag_fs_path, dst)) {
@@ -2160,25 +2160,13 @@ static int de_on_command(const char *cmd, int argc, char **argv) {
     return -1;
 }
 
-static int de_drv_init(void) { return 0; }
-int kmd_main_cleanup(void);
-static int de_drv_cleanup(void) { return kmd_main_cleanup(); }
-
-static driver_t s_ipo_de_drv = {
+static kmod_hooks_t s_ipo_de_hooks = {
     .name           = "slate",
-    .description    = "Slate Graphical Shell for IPO_OS",
-    .flags          = DRIVER_FLAG_KERNEL | DRIVER_FLAG_ACTIVE,
-    .init           = de_drv_init,
-    .cleanup        = de_drv_cleanup,
+    .flags          = 0u,
     .on_tick        = NULL,
     .on_key         = NULL,
     .on_command     = de_on_command,
     .on_char_output = de_on_char_output,
-    .read           = NULL,
-    .write          = NULL,
-    .ioctl          = NULL,
-    .owner          = NULL,
-    .next           = NULL
 };
 
 int kmd_main_init(void) {
@@ -2231,15 +2219,15 @@ int kmd_main_init(void) {
     ipo_register_syscall(IPO_SYSCALL_SLATE_SETTINGS_CALL, (void *)&de_ext_syscall_handler);
     s_syscall_reg = true;
 
-    if (driver_register(&s_ipo_de_drv) != 0) {
-        serial_printf("[slate] failed to register driver\n");
+    if (kmod_register_hooks(&s_ipo_de_hooks) != 0) {
+        serial_printf("[slate] failed to register kmod hooks\n");
         return -1;
     }
 
     if (dynmod_hook_function((uint32_t)(uintptr_t)&terminal_console,
                              (uint32_t)(uintptr_t)&de_terminal_console,
                              &s_patch_term_console, 0u) != 0) {
-        driver_unregister("slate");
+        kmod_unregister_hooks("slate");
         serial_printf("[slate] failed to hook terminal_console\n");
         return -1;
     }
@@ -2269,7 +2257,7 @@ int kmd_main_cleanup(void) {
     }
     de_gfx_free_buffers();
     de_free_all_state();
-    driver_unregister("slate");
+    kmod_unregister_hooks("slate");
     s_de_installed = false;
     s_de_booted = false;
     return 0;

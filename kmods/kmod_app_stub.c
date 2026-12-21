@@ -41,13 +41,13 @@ int driver_app_main(int argc, char **argv) {
         return 0;
     }
     if (rc == -5) {
-        raw_print("[driver] ");
+        raw_print("[kmod] ");
         raw_print(kmd_driver_name);
-        raw_print(": already registered.\n");
+        raw_print(": already loaded.\n");
         return 0;
     }
-    raw_print("[driver] ");
+    raw_print("[kmod] ");
     raw_print(kmd_driver_name);
-    raw_print(": failed to register driver via syscall.\n");
+    raw_print(": failed to load kernel module via syscall.\n");
     return 1;
 }

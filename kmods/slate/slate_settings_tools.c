@@ -372,7 +372,7 @@ void de_settings_draw(const de_win_t *w, bool focused, int cx0, int cy0, int cx1
                      (unsigned)(mi.rms_l / 10u), (unsigned long long)mi.frames_captured);
             de_draw_text_maxw_clip(px, py + 334, pw, buf, T_COL(text_dim), 1, cx0, cy0, cx1, cy1);
         } else {
-            de_draw_text_clip(px, py + 224, "Microphone driver (/drivers/microphone) not loaded.",
+            de_draw_text_clip(px, py + 224, "Microphone module not loaded.",
                               T_COL(text_muted), 1, cx0, cy0, cx1, cy1);
         }
     } else if (g_de.set_tab == 3) {
@@ -527,7 +527,7 @@ void de_settings_draw(const de_win_t *w, bool focused, int cx0, int cy0, int cx1
         de_draw_text_clip(px, py + 66, "Modular XRGB8888 compositor with Dirty Rectangles,", T_COL(text), 1, cx0, cy0, cx1, cy1);
         de_draw_text_clip(px, py + 86, "dynamic IPO_FS discovery, file associations, .lng locales,", T_COL(text), 1, cx0, cy0, cx1, cy1);
         de_draw_text_clip(px, py + 106, "live theme engine, and driver settings extension API.", T_COL(text), 1, cx0, cy0, cx1, cy1);
-        char *abt = de_str_fmt("Theme: %s | Locale: %s | Driver: /drivers/slate", DE_S(g_de.theme.name), DE_S(g_de.cfg.locale_code));
+        char *abt = de_str_fmt("Theme: %s | Locale: %s | Module: /kmods/slate", DE_S(g_de.theme.name), DE_S(g_de.cfg.locale_code));
         if (abt) {
             de_draw_text_maxw_clip(px, py + 142, pw, abt, T_COL(green), 1, cx0, cy0, cx1, cy1);
             kfree(abt);

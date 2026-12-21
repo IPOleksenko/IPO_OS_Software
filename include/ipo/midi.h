@@ -8,7 +8,13 @@
 extern "C" {
 #endif
 
-#define IPO_MIDI_ABI_VERSION 0x00010000u
+#define IPO_MIDI_ABI_VERSION 0x00020000u
+#define IPO_MIDI_SHM_NAME    "ipo.midi.hub"
+#define IPO_MIDI_SHM_MAGIC   0x4D494449u /* "MIDI" */
+#define IPO_MIDI_RING_CAP    512u
+#define IPO_MIDI_RING_MASK   (IPO_MIDI_RING_CAP - 1u)
+#define IPO_MIDI_TX_CAP      256u
+#define IPO_MIDI_TX_MASK     (IPO_MIDI_TX_CAP - 1u)
 
 #ifndef IPO_SYSCALL_MIDI_GET_INFO
 #define IPO_SYSCALL_MIDI_GET_INFO    0x2240u
@@ -68,6 +74,43 @@ typedef struct {
     uint8_t  last_source;
     char     device_name[64];
 } ipo_midi_info_t;
+
+typedef struct {
+    volatile uint32_t seq;
+    uint8_t  status;
+    uint8_t  data1;
+    uint8_t  data2;
+    uint8_t  reserved;
+} ipo_midi_tx_slot_t;
+
+typedef struct {
+    volatile uint32_t magic;
+    volatile uint32_t abi_version;
+    volatile uint32_t active;
+    volatile uint32_t head_seq;
+    volatile uint32_t read_floor;
+    volatile uint32_t rx_events;
+    volatile uint32_t tx_events;
+    volatile uint32_t dropped_events;
+    volatile uint32_t tx_head;
+    volatile uint32_t tx_tail;
+    uint8_t  mpu401_present;
+    uint8_t  com2_present;
+    uint8_t  opl_present;
+    uint8_t  reserved0;
+    uint16_t mpu401_port;
+    uint16_t com2_port;
+    uint16_t opl_port;
+    volatile uint16_t active_notes_mask_lo;
+    volatile uint8_t  last_status;
+    volatile uint8_t  last_data1;
+    volatile uint8_t  last_data2;
+    volatile uint8_t  last_source;
+    volatile uint8_t  note_vel[128];
+    char     device_name[64];
+    ipo_midi_event_t   ring[IPO_MIDI_RING_CAP];
+    ipo_midi_tx_slot_t tx_ring[IPO_MIDI_TX_CAP];
+} ipo_midi_shm_t;
 
 int   ipo_midi_get_info(ipo_midi_info_t *out_info);
 int   ipo_midi_read(ipo_midi_event_t *out_events, uint32_t max_count, uint32_t *in_out_cursor);

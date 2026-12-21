@@ -20,7 +20,7 @@ Building libraries, applications, and compilers requires a 32-bit GCC/GCC++ tool
 
 ## 🔨 Building
 
-### Build all components (`lib`, `drivers`, `applications`, `toolchain`, `font-databases`):
+### Build all components (`lib`, `kmods`, `drivers`, `applications`, `toolchain`, `font-databases`):
 ```bash
 make
 # or
@@ -33,7 +33,11 @@ make all
   ```bash
   make lib
   ```
-- **Loadable kernel drivers only** (`build/drivers/` — executable `.kmd` wrappers and modules: `rtl8139` [RTL8139/E1000/VirtIO-Net + TCP/IP stack], `midi`, `custom_proto`, `ashen_sys`, `posix`, `slate`):
+- **Ring-0 kernel modules only** (`build/kmods/` — executable `.kmd` apps installed to `/kmods/`: `rtl8139` [RTL8139/E1000/VirtIO-Net + TCP/IP stack], `custom_proto`, `ashen_sys`, `posix`, `slate`):
+  ```bash
+  make kmods
+  ```
+- **Drivers only** (`build/drivers/` — separate userland driver processes installed to `/drivers/`, registered via `IPO_SYSCALL_DRIVER_REGISTER`: `midi`):
   ```bash
   make drivers
   ```

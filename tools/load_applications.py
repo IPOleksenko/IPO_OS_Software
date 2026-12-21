@@ -189,6 +189,7 @@ def _populate_disk_contents(
 ) -> None:
     # Mandatory OS system directories
     safe_mkdir(disk, "/applications")
+    safe_mkdir(disk, "/kmods")
     safe_mkdir(disk, "/drivers")
     safe_mkdir(disk, "/data")
     safe_mkdir(disk, "/etc")
@@ -216,7 +217,19 @@ def _populate_disk_contents(
         "/saves",
     ):
         safe_mkdir(disk, sdir)
-    for stale_drv in ("/drivers/linux_de", "/drivers/linux_de.kmd"):
+    for stale_drv in (
+        "/drivers/linux_de", "/drivers/linux_de.kmd",
+        "/drivers/rtl8139", "/drivers/rtl8139.kmd",
+        "/drivers/midi", "/drivers/midi.kmd",
+        "/drivers/ashen_sys", "/drivers/ashen_sys.kmd",
+        "/drivers/custom_proto", "/drivers/custom_proto.kmd",
+        "/drivers/posix", "/drivers/posix.kmd",
+        "/drivers/slate", "/drivers/slate.kmd",
+        "/drivers/microphone", "/drivers/microphone.kmd",
+        "/drivers/touchpad", "/drivers/touchpad.kmd",
+        "/drivers/gamepad", "/drivers/gamepad.kmd",
+        "/kmods/midi", "/kmods/midi.kmd",
+    ):
         try:
             disk.delete(stale_drv)
         except Exception:
@@ -252,7 +265,25 @@ def _populate_disk_contents(
         except Exception:
             pass
 
-    # 1b. Upload executable driver applications to /drivers
+    # 1b. Upload executable Ring-0 kernel module apps to /kmods
+    kmods_dir = project_root / "build" / "kmods"
+    if kmods_dir.is_dir():
+        try:
+            for existing, _ in disk.ls("/kmods"):
+                if existing.endswith(".kmd"):
+                    disk.delete(f"/kmods/{existing}")
+        except Exception:
+            pass
+        kmod_apps = sorted(
+            p for p in kmods_dir.iterdir()
+            if p.is_file() and "." not in p.name
+        )
+        if kmod_apps:
+            print(f"Uploading {len(kmod_apps)} executable kernel module(s) to /kmods...")
+            for mod in kmod_apps:
+                safe_put_executable(disk, mod, f"/kmods/{mod.name}")
+
+    # 1c. Upload executable driver applications to /drivers
     drivers_dir = project_root / "build" / "drivers"
     if drivers_dir.is_dir():
         try:

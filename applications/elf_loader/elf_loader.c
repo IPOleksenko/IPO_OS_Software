@@ -26,7 +26,7 @@ static inline int raw_syscall(uint32_t num, uint32_t argc, uint32_t *argv) {
         "int $0x80"
         : "=a"(ret)
         : "a"(num), "b"(argc), "c"(argv)
-        : "memory"
+        : "edx", "cc", "memory"
     );
     return ret;
 }

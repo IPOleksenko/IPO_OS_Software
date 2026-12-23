@@ -395,7 +395,7 @@ DOOM_SRCS := \
 
 DOOM_OBJS := $(patsubst $(DOOM_DIR)/%.c, $(APPS_BUILD)/doom/%.o, $(DOOM_SRCS))
 
-DOOM_CFLAGS := -m32 -march=i486 -mtune=generic -mno-sse -mno-mmx -O2 -fno-strict-aliasing \
+DOOM_CFLAGS := -m32 -march=i386 -mtune=generic -mno-sse -mno-mmx -O2 -fno-strict-aliasing \
 	-std=gnu89 \
 	-ffreestanding \
 	-fno-pic -fno-pie \
@@ -563,7 +563,7 @@ $(APPS_BUILD)/elf_loader/loader_entry.o: $(APPS_DIR)/elf_loader/loader_entry.s
 
 $(APPS_BUILD)/elf_loader/elf_loader.o: $(APPS_DIR)/elf_loader/elf_loader.c
 	@mkdir -p $(dir $@)
-	$(CC) -m32 -march=i486 -mtune=generic -mno-sse -mno-mmx -O2 -fno-pic -fno-pie -fno-jump-tables -fno-stack-protector -ffreestanding -fno-builtin -nostdlib -nostdinc -I$(INCLUDE_DIR) -c $< -o $@
+	$(CC) -m32 -march=i386 -mtune=generic -mno-sse -mno-mmx -O2 -fno-pic -fno-pie -fno-jump-tables -fno-stack-protector -ffreestanding -fno-builtin -nostdlib -nostdinc -I$(INCLUDE_DIR) -c $< -o $@
 
 $(APPS_BUILD)/elf_loader/elf_loader.bin: $(APPS_BUILD)/elf_loader/loader_entry.o $(APPS_BUILD)/elf_loader/elf_loader.o $(APPS_DIR)/elf_loader/loader.ld
 	@mkdir -p $(dir $@)
@@ -610,7 +610,7 @@ $(APPS_BUILD)/elf64_loader/loader64_entry.o: $(APPS_DIR)/elf64_loader/loader64_e
 
 $(APPS_BUILD)/elf64_loader/elf64_loader.o: $(APPS_DIR)/elf64_loader/elf64_loader.c
 	@mkdir -p $(dir $@)
-	$(CC) -m32 -march=i486 -mtune=generic -mno-sse -mno-mmx -O2 -fno-pic -fno-pie -fno-jump-tables -fno-stack-protector -ffreestanding -fno-builtin -nostdlib -nostdinc -I$(INCLUDE_DIR) -c $< -o $@
+	$(CC) -m32 -march=i386 -mtune=generic -mno-sse -mno-mmx -O2 -fno-pic -fno-pie -fno-jump-tables -fno-stack-protector -ffreestanding -fno-builtin -nostdlib -nostdinc -I$(INCLUDE_DIR) -c $< -o $@
 
 $(APPS_BUILD)/elf64_loader/elf64_loader.bin: $(APPS_BUILD)/elf64_loader/loader64_entry.o $(APPS_BUILD)/elf64_loader/elf64_loader.o $(APPS_DIR)/elf64_loader/loader64.ld
 	@mkdir -p $(dir $@)

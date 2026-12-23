@@ -3,7 +3,7 @@
 
 /*
  * Userland 64-bit atomic libcall fallbacks for 32-bit targets built with
- * -march=i486 (without CMPXCHG8B). Uses a user-space test-and-set spinlock.
+ * -march=i386 (without CMPXCHG8B). Uses a user-space test-and-set spinlock.
  */
 static volatile uint32_t s_user_atomic64_lock = 0u;
 

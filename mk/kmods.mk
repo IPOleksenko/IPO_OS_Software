@@ -5,7 +5,7 @@
 KMODS_DIR       := $(PROJECT_ROOT)/kmods
 KMODS_BUILD_DIR := $(BUILD)/kmods
 
-KMD_CFLAGS := -m32 -march=i486 -mtune=generic -O2 -fno-strict-aliasing -fno-omit-frame-pointer \
+KMD_CFLAGS := -m32 -march=i386 -mtune=generic -O2 -fno-strict-aliasing -fno-omit-frame-pointer \
 	-ffreestanding -fno-pic -fno-pie -fno-builtin -nostdlib -nostartfiles \
 	-fno-asynchronous-unwind-tables -fno-unwind-tables \
 	-mno-sse -mno-sse2 -mno-mmx \
@@ -17,6 +17,7 @@ KSYMS_FILE := $(wildcard $(KMODS_DIR)/kernel_syms_autogen.c)
 KMD_KSYMS_ARG := $(if $(KSYMS_FILE),--ksyms $(KSYMS_FILE),)
 
 KMD_CRT_O := $(KMODS_BUILD_DIR)/kmd_crt.o
+KMD_ATOMIC32_O := $(KMODS_BUILD_DIR)/kmd_atomic32.o
 KMD_STUB_S := $(KMODS_BUILD_DIR)/kmd_stub_relocs.s
 KMD_STUB_O := $(KMODS_BUILD_DIR)/kmd_stub_relocs.o
 KMOD_APP_ENTRY_O := $(KMODS_BUILD_DIR)/kmod_app_entry.o
@@ -49,6 +50,10 @@ $(KMOD_APP_STUB_O): $(KMODS_DIR)/kmod_app_stub.c
 $(KMD_CRT_O): $(KMODS_DIR)/kmd_crt.s
 	@mkdir -p $(dir $@)
 	$(CC) -m32 -c $< -o $@
+
+$(KMD_ATOMIC32_O): $(KMODS_DIR)/kmd_atomic32.c
+	@mkdir -p $(dir $@)
+	$(CC) $(KMD_CFLAGS) -c $< -o $@
 
 $(KMD_STUB_S):
 	@mkdir -p $(dir $@)
@@ -100,9 +105,9 @@ $(KMODS_BUILD_DIR)/net/%.o: $(KMODS_DIR)/net/src/%.c
 	@mkdir -p $(dir $@)
 	$(CC) $(NET_KMD_CFLAGS) -c $< -o $@
 
-$(KMODS_BUILD_DIR)/rtl8139.pass1.elf: $(KMD_CRT_O) $(NET_KMOD_OBJS) $(KMD_STUB_O) $(KMODS_DIR)/kmd.ld
+$(KMODS_BUILD_DIR)/rtl8139.pass1.elf: $(KMD_CRT_O) $(NET_KMOD_OBJS) $(KMD_ATOMIC32_O) $(KMD_STUB_O) $(KMODS_DIR)/kmd.ld
 	@mkdir -p $(dir $@)
-	$(LD) $(KMD_LD_FLAGS) $(KMD_CRT_O) $(NET_KMOD_OBJS) $(KMD_STUB_O) -o $@
+	$(LD) $(KMD_LD_FLAGS) $(KMD_CRT_O) $(NET_KMOD_OBJS) $(KMD_ATOMIC32_O) $(KMD_STUB_O) -o $@
 
 $(KMODS_BUILD_DIR)/rtl8139.relocs.s: $(KMODS_BUILD_DIR)/rtl8139.pass1.elf $(TOOLS_DIR)/build_kmd.py $(KSYMS_FILE)
 	$(PYTHON) $(TOOLS_DIR)/build_kmd.py $< --emit-self-relocs-s $@ --name rtl8139 --author "IPO_OS_Software" --description "Realtek RTL8139 PCI NIC + Modular Network Stack" $(KMD_KSYMS_ARG)
@@ -110,9 +115,9 @@ $(KMODS_BUILD_DIR)/rtl8139.relocs.s: $(KMODS_BUILD_DIR)/rtl8139.pass1.elf $(TOOL
 $(KMODS_BUILD_DIR)/rtl8139.relocs.o: $(KMODS_BUILD_DIR)/rtl8139.relocs.s
 	$(CC) -m32 -c $< -o $@
 
-$(KMODS_BUILD_DIR)/rtl8139.pass2.elf: $(KMD_CRT_O) $(NET_KMOD_OBJS) $(KMODS_BUILD_DIR)/rtl8139.relocs.o $(KMODS_DIR)/kmd.ld
+$(KMODS_BUILD_DIR)/rtl8139.pass2.elf: $(KMD_CRT_O) $(NET_KMOD_OBJS) $(KMD_ATOMIC32_O) $(KMODS_BUILD_DIR)/rtl8139.relocs.o $(KMODS_DIR)/kmd.ld
 	@mkdir -p $(dir $@)
-	$(LD) $(KMD_LD_FLAGS) $(KMD_CRT_O) $(NET_KMOD_OBJS) $(KMODS_BUILD_DIR)/rtl8139.relocs.o -o $@
+	$(LD) $(KMD_LD_FLAGS) $(KMD_CRT_O) $(NET_KMOD_OBJS) $(KMD_ATOMIC32_O) $(KMODS_BUILD_DIR)/rtl8139.relocs.o -o $@
 
 $(KMODS_BUILD_DIR)/rtl8139.kmd: $(KMODS_BUILD_DIR)/rtl8139.pass2.elf $(TOOLS_DIR)/build_kmd.py $(KSYMS_FILE)
 	$(PYTHON) $(TOOLS_DIR)/build_kmd.py $< -o $@ $(KMD_KSYMS_ARG)
@@ -138,9 +143,9 @@ $(KMODS_BUILD_DIR)/posix_asm.o: $(KMODS_DIR)/posix_asm.asm
 	@mkdir -p $(dir $@)
 	nasm -f elf32 $< -o $@
 
-$(KMODS_BUILD_DIR)/posix.pass1.elf: $(KMD_CRT_O) $(KMODS_BUILD_DIR)/posix.o $(KMODS_BUILD_DIR)/posix_asm.o $(KMD_STUB_O) $(KMODS_DIR)/kmd.ld
+$(KMODS_BUILD_DIR)/posix.pass1.elf: $(KMD_CRT_O) $(KMODS_BUILD_DIR)/posix.o $(KMODS_BUILD_DIR)/posix_asm.o $(KMD_ATOMIC32_O) $(KMD_STUB_O) $(KMODS_DIR)/kmd.ld
 	@mkdir -p $(dir $@)
-	$(LD) $(KMD_LD_FLAGS) $(KMD_CRT_O) $(KMODS_BUILD_DIR)/posix.o $(KMODS_BUILD_DIR)/posix_asm.o $(KMD_STUB_O) -o $@
+	$(LD) $(KMD_LD_FLAGS) $(KMD_CRT_O) $(KMODS_BUILD_DIR)/posix.o $(KMODS_BUILD_DIR)/posix_asm.o $(KMD_ATOMIC32_O) $(KMD_STUB_O) -o $@
 
 $(KMODS_BUILD_DIR)/posix.relocs.s: $(KMODS_BUILD_DIR)/posix.pass1.elf $(TOOLS_DIR)/build_kmd.py $(KSYMS_FILE)
 	$(PYTHON) $(TOOLS_DIR)/build_kmd.py $< --emit-self-relocs-s $@ --name posix --author "IPO_OS" --description "64-bit POSIX Compatibility Layer Module" $(KMD_KSYMS_ARG)
@@ -148,9 +153,9 @@ $(KMODS_BUILD_DIR)/posix.relocs.s: $(KMODS_BUILD_DIR)/posix.pass1.elf $(TOOLS_DI
 $(KMODS_BUILD_DIR)/posix.relocs.o: $(KMODS_BUILD_DIR)/posix.relocs.s
 	$(CC) -m32 -c $< -o $@
 
-$(KMODS_BUILD_DIR)/posix.pass2.elf: $(KMD_CRT_O) $(KMODS_BUILD_DIR)/posix.o $(KMODS_BUILD_DIR)/posix_asm.o $(KMODS_BUILD_DIR)/posix.relocs.o $(KMODS_DIR)/kmd.ld
+$(KMODS_BUILD_DIR)/posix.pass2.elf: $(KMD_CRT_O) $(KMODS_BUILD_DIR)/posix.o $(KMODS_BUILD_DIR)/posix_asm.o $(KMD_ATOMIC32_O) $(KMODS_BUILD_DIR)/posix.relocs.o $(KMODS_DIR)/kmd.ld
 	@mkdir -p $(dir $@)
-	$(LD) $(KMD_LD_FLAGS) $(KMD_CRT_O) $(KMODS_BUILD_DIR)/posix.o $(KMODS_BUILD_DIR)/posix_asm.o $(KMODS_BUILD_DIR)/posix.relocs.o -o $@
+	$(LD) $(KMD_LD_FLAGS) $(KMD_CRT_O) $(KMODS_BUILD_DIR)/posix.o $(KMODS_BUILD_DIR)/posix_asm.o $(KMD_ATOMIC32_O) $(KMODS_BUILD_DIR)/posix.relocs.o -o $@
 
 $(KMODS_BUILD_DIR)/posix.kmd: $(KMODS_BUILD_DIR)/posix.pass2.elf $(TOOLS_DIR)/build_kmd.py $(KSYMS_FILE)
 	$(PYTHON) $(TOOLS_DIR)/build_kmd.py $< -o $@ $(KMD_KSYMS_ARG)

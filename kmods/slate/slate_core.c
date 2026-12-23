@@ -87,6 +87,8 @@ static bool s_de_decoder_armed = false;
 static bool s_prev_left = false;
 static bool s_prev_right = false;
 static bool s_prev_middle = false;
+static bool s_wheel_init = false;
+static int32_t s_prev_scroll_pos = 0;
 static int  s_prev_ev_mx = -1;
 static int  s_prev_ev_my = -1;
 static bool s_toast_cleared = true;
@@ -350,6 +352,8 @@ static bool de_activate_desktop_mode(void) {
     g_de.last_hw_mx = ms.x;
     g_de.last_hw_my = ms.y;
     g_de.ptr_init = true;
+    s_prev_scroll_pos = ms.scroll_pos;
+    s_wheel_init = true;
 
     de_gfx_render(g_de.virt_mx, g_de.virt_my, false, true);
     serial_printf("[slate] Active Slate Desktop %dx%d 32bpp (pins: desk=%d panel=%d apps=%d)\n",
@@ -366,6 +370,7 @@ void de_suspend_to_text_mode(void) {
     g_de.start_open = false;
     g_de.ctx.open = false;
     g_de.modal_kind = DE_MODAL_NONE;
+    s_wheel_init = false;
     serial_printf("[slate] Suspended to text console\n");
 }
 
@@ -1161,7 +1166,15 @@ static void de_pump_mouse_and_windows(void) {
         if (g_de.virt_my >= g_de.fb_h) g_de.virt_my = g_de.fb_h - 1;
     }
 
-    int mx = (int)g_de.virt_mx, my = (int)g_de.virt_my, wheel = (int)ms.dz;
+    int wheel = 0;
+    if (!s_wheel_init) {
+        s_prev_scroll_pos = ms.scroll_pos;
+        s_wheel_init = true;
+    } else {
+        wheel = (int)(int32_t)((uint32_t)ms.scroll_pos - (uint32_t)s_prev_scroll_pos);
+        s_prev_scroll_pos = ms.scroll_pos;
+    }
+    int mx = (int)g_de.virt_mx, my = (int)g_de.virt_my;
 
     if (g_de.locked) {
         if (left_pressed) {

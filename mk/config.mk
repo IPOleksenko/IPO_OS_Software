@@ -41,7 +41,7 @@ CRT1_O        := $(LIB_BUILD_DIR)/crt1.o
 LIBGCC_A      := $(LIB_BUILD_DIR)/libgcc.a
 
 # Compiler Flags
-APPS_CFLAGS := -m32 -march=i486 -mtune=generic -mno-sse -mno-mmx -O2 \
+APPS_CFLAGS := -m32 -march=i386 -mtune=generic -mno-sse -mno-mmx -O2 \
 	-ffreestanding \
 	-fno-pic -fno-pie \
 	-fno-builtin \
